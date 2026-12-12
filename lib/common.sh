@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+# Shared helpers for the workenv installer. Source this file; do not execute it.
+set -euo pipefail
+
+: "${DRY_RUN:=0}"
+: "${ASSUME_YES:=0}"
+: "${WORKENV_BACKUP_ROOT:=$HOME/.workenv-backups}"
+: "${WORKENV_RUN_TS:=$(date +%Y%m%d-%H%M%S)}"
+export DRY_RUN ASSUME_YES WORKENV_BACKUP_ROOT WORKENV_RUN_TS
+
+WORKENV_BACKUP_DIR="$WORKENV_BACKUP_ROOT/$WORKENV_RUN_TS"
+
+info() { printf '[info] %s\n' "$*"; }
+warn() { printf '[warn] %s\n' "$*" >&2; }
+ok()   { printf '[ ok ] %s\n' "$*"; }
+skip() { printf '[skip] %s\n' "$*"; }
+die()  { printf '[fail] %s\n' "$*" >&2; exit 1; }
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+is_dry() { [ "$DRY_RUN" = "1" ]; }
+
+# run CMD...: execute, or print in dry-run mode.
+run() {
+  if is_dry; then
+    printf '[dry ] %s\n' "$*"
+    return 0
+  fi
+  "$@"
+}
+
+brew_install() {
+  local formula="$1"
+  if have brew && brew list --formula "$formula" >/dev/null 2>&1; then
+    skip "brew formula $formula already installed"
+    return 0
+  fi
+  info "installing brew formula $formula"
+  run brew install "$formula"
+}
+
+# brew_cask_install CASK [APP_PATH]: APP_PATH (optional) is an existing .app that counts as installed.
+brew_cask_install() {
+  local cask="$1" app="${2:-}"
+  if [ -n "$app" ] && [ -d "$app" ]; then
+    skip "$app already present"
+    return 0
+  fi
+  if have brew && brew list --cask "$cask" >/dev/null 2>&1; then
+    skip "brew cask $cask already installed"
+    return 0
+  fi
+  info "installing brew cask $cask"
+  run brew install --cask "$cask"
+}
+
+# backup_file PATH: copy to ~/.workenv-backups/<ts>/<abs path>, once per run per file.
+backup_file() {
+  local path="$1" dest
+  [ -e "$path" ] || return 0
+  dest="$WORKENV_BACKUP_DIR/${path#/}"
+  if [ -e "$dest" ]; then
+    return 0
+  fi
+  if is_dry; then
+    printf '[dry ] backup %s -> %s\n' "$path" "$dest"
+    return 0
+  fi
+  mkdir -p "$(dirname "$dest")"
+  cp -p "$path" "$dest"
+  info "backed up $path -> $dest"
+}
+
+# write_file_if_changed PATH: new content on stdin. Backs up, then writes. No-op if identical.
+write_file_if_changed() {
+  local path="$1" tmp
+  tmp="$(mktemp "${TMPDIR:-/tmp}/workenv.XXXXXX")"
+  cat >"$tmp"
+  if [ -f "$path" ] && cmp -s "$tmp" "$path"; then
+    rm -f "$tmp"
+    skip "$path unchanged"
+    return 0
+  fi
+  if is_dry; then
+    printf '[dry ] write %s\n' "$path"
+    rm -f "$tmp"
+    return 0
+  fi
+  backup_file "$path"
+  mkdir -p "$(dirname "$path")"
+  cat "$tmp" >"$path"
+  rm -f "$tmp"
+  ok "wrote $path"
+}
+
+# link_file SRC DEST: symlink; no-op if already correct; backs up a differing existing file.
+# A regular file byte-identical to SRC also counts as linked (ln -s copies on Git Bash for Windows).
+link_file() {
+  local src="$1" dest="$2"
+  if [ -L "$dest" ] && [ "$(readlink "$dest")" = "$src" ]; then
+    skip "$dest already linked"
+    return 0
+  fi
+  if [ -f "$dest" ] && [ ! -L "$dest" ] && cmp -s "$src" "$dest"; then
+    skip "$dest already up to date (identical copy)"
+    return 0
+  fi
+  if is_dry; then
+    printf '[dry ] link %s -> %s\n' "$dest" "$src"
+    return 0
+  fi
+  mkdir -p "$(dirname "$dest")"
+  if [ -e "$dest" ] || [ -L "$dest" ]; then
+    backup_file "$dest"
+    rm -f "$dest"
+  fi
+  ln -s "$src" "$dest"
+  ok "linked $dest -> $src"
+}
+
+# version_ge A B: true if version A >= B.
+version_ge() {
+  [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n1)" = "$2" ]
+}

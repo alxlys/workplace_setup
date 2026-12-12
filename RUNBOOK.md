@@ -1,0 +1,76 @@
+# RUNBOOK
+
+For the agent running the installer on the Mac. All steps are idempotent; a re-run on a
+configured machine changes nothing and creates no new backups.
+
+## Running
+
+1. `./install.sh --dry-run` and review the output.
+2. `./install.sh --yes` (add `--only cmux` to run one module).
+3. Run it a second time: expect only `[skip]` lines (and the PATH warning, if any).
+
+Modules live in `modules/NN-name.sh`. Backups: `~/.workenv-backups/<timestamp>/<original absolute path>`
+(created only when a file is actually changed, once per file per run).
+
+## Section 1: cmux (`modules/10-cmux.sh`)
+
+Toggles (environment variables):
+
+| Variable | Effect |
+|---|---|
+| `WORKENV_SKIP_CMUX_INSTALL=1` | never install cmux; cmux-dependent steps skip with a warning |
+| `WORKENV_CMUX_CASK` (default `cmux`), `WORKENV_CMUX_TAP` (default empty) | install method when cmux is missing |
+| `WORKENV_DELTA_SIDE_BY_SIDE=1` | add `--side-by-side` to delta |
+| `WORKENV_LAZYGIT_EDITOR=zed\|idea` | editor for `e` in lazygit (unset by default) |
+| `WORKENV_INSTALL_ZED=1`, `WORKENV_INSTALL_SMERGE=1` | install Zed / Sublime Merge casks (off by default) |
+
+What it does:
+1. cmux: skipped if `cmux` is on PATH, `/Applications/cmux.app` exists, or `brew list --cask cmux` succeeds. Otherwise
+   `brew install --cask cmux` (optionally after `brew tap $WORKENV_CMUX_TAP`).
+   **TODO: unconfirmed on a real machine.** Homebrew lists a `cmux` cask (formulae.brew.sh/cask/cmux) and the
+   manaflow-ai README documents a tap (`manaflow-ai/cmux`); if the plain cask fails, set `WORKENV_CMUX_TAP=manaflow-ai/cmux`.
+2. `cmux hooks setup` (Claude Code + Codex). Assumption: `cmux hooks --help` mentions `status`; if so `cmux hooks status` is
+   used and a non-empty output without "not installed/missing/none" counts as already set up. Otherwise setup is simply
+   re-run (assumed safe to repeat). If the app is installed but the CLI is not on PATH, use the command palette
+   "Shell Command: Install 'cmux' in PATH", then re-run.
+3. `bin/wt` is symlinked to `~/.local/bin/wt` (ensure that directory is on PATH).
+4. `brew install lazygit git-delta` (skipped if present).
+5. lazygit config at `~/Library/Application Support/lazygit/config.yml` (or `$LG_CONFIG_FILE` first entry, or
+   `$XDG_CONFIG_HOME/lazygit/config.yml`). Pager: `delta --dark --paging=never --line-numbers`, colorArg always.
+   Format chosen from `lazygit --version`: `git.pagers` list for >= 0.57.0 (per the lazygit 0.57.0 Custom_Pagers docs),
+   legacy `git.paging` for older. The exact cut-over release is not confirmed in official notes (multiple pagers landed around
+   0.56-0.58); newer lazygit migrates old `paging` configs. Existing config: skipped if it already has `paging`/`pagers`;
+   otherwise backed up and the block appended; if a `git:` key already exists, a warning with the snippet is printed
+   (or `yq` is used to merge if installed; the yq path is untested). Same logic for `os:` when an editor is requested.
+   Editor: `zed` uses `os.editPreset: zed`; `idea` has no preset so `os.edit`/`editAtLine` use the `idea` launcher.
+
+`wt` usage: `wt <TICKET> [base]` creates/reuses `<repo-parent>/<repo>-worktrees/<TICKET>` on branch `<TICKET>` (base defaults
+to origin/HEAD, else main/master, else current) and prints the path; `wt ls`; `wt rm <TICKET> [--branch]` (branch deleted
+with `git branch -d`). Override the location with `WT_ROOT`.
+
+### Checks
+
+- `cmux --version` works.
+- Hooks present: `cmux hooks status` (if available), or confirm Claude Code/Codex sessions resume after restarting cmux.
+- `wt TEST-1` in a real repo; open a split in that path, run `lazygit`; confirm the diff view is delta-highlighted with line
+  numbers (open a Java file diff and check syntax colours).
+- Press `e` on a file in lazygit: your editor opens (only if `WORKENV_LAZYGIT_EDITOR` is set).
+- Re-run `./install.sh --yes`: all `[skip]`, no new directory in `~/.workenv-backups/`.
+
+### Manual check: Codex forks (not automated)
+
+In cmux, start Codex in a tab, fork the session, and confirm the fork opens as a separate split (as Claude Code
+teammates do). Record the result here. Also test Claude Code teammates opening as their own splits.
+
+### Editor decision (manual)
+
+Test Zed's Java extension (jdtls) on one real worktree: go-to-definition, find references, Maven/Gradle import time. If good,
+`WORKENV_LAZYGIT_EDITOR=zed ./install.sh --only cmux` (add `WORKENV_INSTALL_ZED=1` if not installed); otherwise use `idea`.
+
+### Rollback
+
+- Config files: copy from `~/.workenv-backups/<timestamp>/<original path>` back to the original path (the backup is the
+  pre-change copy). If the file did not exist before, there is no backup: delete it.
+- `rm ~/.local/bin/wt`.
+- Packages (only if wanted): `brew uninstall lazygit git-delta`; `brew uninstall --cask cmux zed sublime-merge`.
+- cmux hooks: see `cmux hooks --help` for an uninstall/remove subcommand.

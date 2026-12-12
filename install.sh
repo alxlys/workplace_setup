@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# Universal workstation installer. Runs modules/NN-name.sh in order.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+export WORKENV_ROOT="$ROOT"
+
+usage() {
+  cat <<'USAGE'
+Usage: install.sh [--dry-run] [--only MODULE]... [--skip MODULE]... [--yes] [--help]
+
+  --dry-run       print actions, change nothing
+  --only MODULE   run only this module (name without the NN- prefix, e.g. cmux); repeatable
+  --skip MODULE   skip this module; repeatable
+  --yes           non-interactive
+  --help          show this help
+
+Environment toggles for the cmux module are documented in RUNBOOK.md.
+USAGE
+}
+
+DRY_RUN=0
+ASSUME_YES=0
+ONLY=()
+SKIP=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run) DRY_RUN=1 ;;
+    --yes|-y) ASSUME_YES=1 ;;
+    --only) [ $# -ge 2 ] || { echo "--only needs a value" >&2; exit 2; }; ONLY+=("$2"); shift ;;
+    --skip) [ $# -ge 2 ] || { echo "--skip needs a value" >&2; exit 2; }; SKIP+=("$2"); shift ;;
+    --help|-h) usage; exit 0 ;;
+    *) echo "unknown argument: $1" >&2; usage >&2; exit 2 ;;
+  esac
+  shift
+done
+export DRY_RUN ASSUME_YES
+
+# shellcheck source=lib/common.sh
+. "$ROOT/lib/common.sh"
+
+if [ "$(uname -s)" != "Darwin" ] && [ "$DRY_RUN" != "1" ]; then
+  die "this installer targets macOS; use --dry-run on other systems"
+fi
+
+in_list() {
+  local needle="$1"; shift
+  local x
+  for x in "$@"; do [ "$x" = "$needle" ] && return 0; done
+  return 1
+}
+
+failed=0
+for mod in "$ROOT"/modules/[0-9][0-9]-*.sh; do
+  [ -e "$mod" ] || continue
+  base="$(basename "$mod" .sh)"
+  name="${base#[0-9][0-9]-}"
+  if [ "${#ONLY[@]}" -gt 0 ] && ! in_list "$name" "${ONLY[@]}"; then continue; fi
+  if [ "${#SKIP[@]}" -gt 0 ] && in_list "$name" "${SKIP[@]}"; then
+    skip "module $name (--skip)"
+    continue
+  fi
+  info "=== module: $name ==="
+  if ! bash "$mod"; then
+    warn "module $name failed"
+    failed=1
+  fi
+done
+
+if [ "$failed" -ne 0 ]; then
+  die "one or more modules failed"
+fi
+if [ -d "$WORKENV_BACKUP_DIR" ]; then
+  ok "done (backups in $WORKENV_BACKUP_DIR)"
+else
+  ok "done (no files were backed up)"
+fi

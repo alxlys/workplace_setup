@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# wt: one git worktree per task. One tab = one ticket = one branch.
+#   wt <TICKET> [base-branch]   create (or reuse) worktree, print its path
+#   wt ls                       list worktrees
+#   wt rm <TICKET> [--branch]   remove worktree (and delete branch with --branch)
+# Layout: <parent-of-main-repo>/<repo>-worktrees/<TICKET>  (override with WT_ROOT)
+set -euo pipefail
+
+usage() {
+  sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//' >&2
+  exit "${1:-2}"
+}
+
+die() { echo "wt: $*" >&2; exit 1; }
+
+main_repo() {
+  local common
+  common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" \
+    || die "not inside a git repository"
+  dirname "$common"
+}
+
+wt_root() {
+  local repo
+  repo="$(main_repo)"
+  printf '%s\n' "${WT_ROOT:-$(dirname "$repo")/$(basename "$repo")-worktrees}"
+}
+
+default_branch() {
+  local ref
+  if ref="$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null)"; then
+    printf '%s\n' "$ref"; return
+  fi
+  local b
+  for b in main master; do
+    if git show-ref --verify --quiet "refs/heads/$b"; then printf '%s\n' "$b"; return; fi
+  done
+  git rev-parse --abbrev-ref HEAD
+}
+
+check_ticket() {
+  git check-ref-format --branch "$1" >/dev/null 2>&1 || die "invalid ticket/branch name: $1"
+  case "$1" in -*|ls|rm) die "invalid ticket name: $1" ;; esac
+}
+
+[ $# -ge 1 ] || usage 2
+
+case "$1" in
+  -h|--help) usage 0 ;;
+  ls)
+    git worktree list
+    ;;
+  rm)
+    [ $# -ge 2 ] || usage 2
+    ticket="$2"
+    del_branch=0
+    [ "${3:-}" = "--branch" ] && del_branch=1
+    check_ticket "$ticket"
+    path="$(wt_root)/$ticket"
+    [ -d "$path" ] || die "no worktree at $path"
+    git worktree remove "$path"
+    echo "removed worktree $path" >&2
+    if [ "$del_branch" = 1 ]; then
+      git branch -d "$ticket"
+    fi
+    ;;
+  *)
+    ticket="$1"
+    check_ticket "$ticket"
+    path="$(wt_root)/$ticket"
+    if [ -d "$path" ]; then
+      echo "wt: reusing $path" >&2
+      printf '%s\n' "$path"
+      exit 0
+    fi
+    mkdir -p "$(dirname "$path")"
+    if git show-ref --verify --quiet "refs/heads/$ticket"; then
+      git worktree add "$path" "$ticket" >&2
+    else
+      base="${2:-$(default_branch)}"
+      git worktree add -b "$ticket" "$path" "$base" >&2
+    fi
+    printf '%s\n' "$path"
+    ;;
+esac
