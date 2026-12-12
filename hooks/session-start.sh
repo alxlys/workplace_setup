@@ -2,6 +2,11 @@
 # SessionStart hook (Claude Code / Codex CLI): record the session (id, resume command, transcript) in
 # the work item's manifest.md and point the agent at the folder. Never fails.
 #   session-start.sh --agent claude|codex   (hook JSON on stdin: session_id, transcript_path, cwd, source)
+# Without jq it cannot record anything: one line on stderr, then exit 0 (the agent is not disrupted).
+if ! command -v jq >/dev/null 2>&1; then
+  echo "workenv: jq not found; session not recorded (brew install jq)" >&2
+  exit 0
+fi
 exec 2>/dev/null
 
 _src="${BASH_SOURCE[0]}"
@@ -31,7 +36,7 @@ main() {
   dir="$(workitem_current)" || return 0
   [ -d "$dir" ] || return 0
 
-  workitem_record_session "$dir" "$agent" "$sid" "$tp"
+  workitem_record_session "$dir" "$agent" "$sid" "$tp" "$cwd"
 
   marker="$XDG_STATE_HOME/workenv/sessions/$agent-$(printf '%s' "$sid" | tr -c 'A-Za-z0-9._-' '_')"
   if [ ! -e "$marker" ]; then

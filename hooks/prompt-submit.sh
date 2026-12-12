@@ -3,6 +3,11 @@
 # in the prompt (`jt|task|bug <ID>` at line start, via jt; unbound cmux workspaces get a slug folder) and point the agent at the work-item folder once per session. Never blocks the prompt.
 #   prompt-submit.sh --agent claude|codex   (hook JSON on stdin; plain stdout is added as context)
 # Both agents send {session_id, cwd, prompt, ...} on stdin.
+# Without jq it cannot record anything: one line on stderr, then exit 0 (the prompt is not blocked).
+if ! command -v jq >/dev/null 2>&1; then
+  echo "workenv: jq not found; session not recorded (brew install jq)" >&2
+  exit 0
+fi
 exec 2>/dev/null
 
 _src="${BASH_SOURCE[0]}"

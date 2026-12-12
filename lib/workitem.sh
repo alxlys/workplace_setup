@@ -15,6 +15,7 @@
 #   kind: <bug|task>
 #   repo: <path>
 #   notes: <dir>/notes.md
+#   sessions.md (same data as a table, one row per session id) is written by workitem_record_session.
 #   - session <agent> <session-id> <ISO time> resume: `<command>` transcript: <path>
 #
 # API: workitem_is_ticket, workitem_find_ticket, workitem_kind, workitem_dir, workitem_slug,
@@ -146,6 +147,7 @@ workitem_ensure() {
   elif [ -n "$title" ] && _wi_ours "$m"; then
     _wi_set_line "$m" title "$title"
   fi
+  workitem_sessions_file "$dir"
   printf '%s\n' "$dir"
 }
 
@@ -229,16 +231,44 @@ workitem_manifest_append() {
   printf '%s\n' "$line" >>"$dir/manifest.md"
 }
 
-# workitem_record_session DIR AGENT SESSION_ID [TRANSCRIPT]: append the session line once per id.
+# workitem_sessions_file DIR: create DIR/sessions.md (header + table head) when missing; never rewrites it.
+workitem_sessions_file() {
+  local f="$1/sessions.md"
+  [ -d "$1" ] || return 0
+  [ -e "$f" ] && return 0
+  {
+    printf '# Sessions\n'
+    printf 'Agent sessions (Claude Code, Codex, Pi) started for this work item, append-only. If context is missing, open the transcripts newest first and grep them (do not read whole JSONL files); treat what they say as leads to verify.\n\n'
+    printf '| started | agent | session id | transcript | resume | cwd |\n'
+    printf '|---|---|---|---|---|---|\n'
+  } >"$f"
+}
+
+# _wi_cell VALUE: one markdown table cell (no newlines, pipes escaped).
+_wi_cell() { printf '%s' "$1" | tr '\n' ' ' | sed 's/|/\\|/g'; }
+
+# workitem_record_session DIR AGENT SESSION_ID [TRANSCRIPT [CWD]]: record a session once per id in
+# DIR/manifest.md (a line) and DIR/sessions.md (a table row). Shared by the claude, codex and pi hooks.
 workitem_record_session() {
-  local dir="$1" agent="$2" sid="$3" tp="${4:-}" resume line
+  local dir="$1" agent="$2" sid="$3" tp="${4:-}" cwd="${5:-}" resume line now
   { [ -d "$dir" ] && [ -n "$sid" ]; } || return 0
   [ "$tp" = null ] && tp=""
-  grep -q "^- session $agent $sid " "$dir/manifest.md" 2>/dev/null && return 0
-  if [ "$agent" = codex ]; then resume="codex resume $sid"; else resume="claude --resume $sid"; fi
-  line="- session $agent $sid $(_wi_now) resume: \`$resume\`"
-  if [ -n "$tp" ]; then line="$line transcript: $tp"; fi
-  workitem_manifest_append "$dir" "$line"
+  case "$agent" in
+    codex) resume="codex resume $sid" ;;
+    pi) if [ -n "$tp" ]; then resume="pi --session $tp"; else resume="pi --session $sid"; fi ;;
+    *) resume="claude --resume $sid" ;;
+  esac
+  now="$(_wi_now)"
+  if ! grep -q "^- session $agent $sid " "$dir/manifest.md" 2>/dev/null; then
+    line="- session $agent $sid $now resume: \`$resume\`"
+    if [ -n "$tp" ]; then line="$line transcript: $tp"; fi
+    workitem_manifest_append "$dir" "$line"
+  fi
+  workitem_sessions_file "$dir"
+  if ! grep -qF -- "| $agent | $(_wi_cell "$sid") |" "$dir/sessions.md" 2>/dev/null; then
+    printf '| %s | %s | %s | %s | `%s` | %s |\n' "$now" "$agent" "$(_wi_cell "$sid")" \
+      "$(_wi_cell "${tp:--}")" "$(_wi_cell "$resume")" "$(_wi_cell "${cwd:--}")" >>"$dir/sessions.md"
+  fi
 }
 
 # State file key. NOTE: the exact cmux env var name (CMUX_WORKSPACE_ID per cmux docs) must be

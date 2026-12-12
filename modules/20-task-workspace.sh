@@ -3,7 +3,7 @@
 # work-item folders + agent protocol, agent hooks).
 # Environment toggles (all optional):
 #   WORKENV_SKIP_AGENT_DOCS=1       do not install the work-item protocol into CLAUDE.md/AGENTS.md files
-#   WORKENV_SKIP_HOOKS=1            do not register the Claude Code / Codex hooks
+#   WORKENV_SKIP_HOOKS=1            do not register the Claude Code / Codex hooks or install the Pi extension
 #   WORKENV_SKIP_CMUX_LAYOUT=1      do not add the "Task workspace" command to cmux.json
 #   WORKENV_SKIP_MICRO=1            do not install/configure micro
 set -euo pipefail
@@ -47,6 +47,18 @@ else
   warn "brew not found; skipping installs of jq and micro (install Homebrew, then re-run)"
 fi
 
+# Ensure jq is on PATH: the SessionStart and prompt hooks need it. Warn loudly, never abort.
+if is_dry; then
+  info "dry run: would check that jq is on PATH (command -v jq); the session hooks need it"
+elif have jq; then
+  ok "jq on PATH: $(command -v jq)"
+else
+  warn "=============================================================="
+  warn "jq is NOT installed: session tracking and ticket tagging hooks will NOT work until it is."
+  warn "fix: brew install jq   (no Homebrew? install it from https://brew.sh first, then re-run)"
+  warn "=============================================================="
+fi
+
 # ---------------------------------------------------------------- 2. micro settings
 if [ "$WORKENV_SKIP_MICRO" != "1" ]; then
   MICRO_DIR="$HOME/.config/micro"
@@ -57,12 +69,13 @@ else
 fi
 
 # ---------------------------------------------------------------- 3. jt / tasks
-for f in "$ROOT/bin/jt" "$ROOT/bin/tasks" "$ROOT"/hooks/*.sh; do
+for f in "$ROOT/bin/jt" "$ROOT/bin/tasks" "$ROOT/bin/wi-record-session" "$ROOT"/hooks/*.sh; do
   [ -f "$f" ] && [ ! -x "$f" ] && run chmod +x "$f"
 done
 run mkdir -p "$HOME/.local/bin"
 link_file "$ROOT/bin/jt" "$HOME/.local/bin/jt"
 link_file "$ROOT/bin/tasks" "$HOME/.local/bin/tasks"
+link_file "$ROOT/bin/wi-record-session" "$HOME/.local/bin/wi-record-session"
 case ":$PATH:" in
   *":$HOME/.local/bin:"*) ;;
   *) warn "$HOME/.local/bin is not on PATH; add it to your shell profile to use 'jt' and 'tasks'" ;;
@@ -166,9 +179,19 @@ elif [ "${WORKENV_TW_SOURCE_ONLY:-0}" != "1" ]; then
     . "$ROOT/hooks/register.sh"
     register_claude_hooks "$ROOT/hooks"
     register_codex_hooks "$ROOT/hooks"
+    # Pi: TypeScript extension (session_start -> bin/wi-record-session). Symlink, so re-runs are no-ops.
+    run mkdir -p "$HOME/.pi/agent/extensions"
+    link_file "$ROOT/extensions/pi/workenv-sessions.ts" "$HOME/.pi/agent/extensions/workenv-sessions.ts"
   else
     warn "hooks/register.sh not found; skipping agent hooks"
   fi
 fi
 
-ok "task workspace module complete"
+if is_dry; then
+  ok "task workspace module complete (dry run; jq not checked)"
+elif have jq; then
+  ok "task workspace module complete (jq: present)"
+else
+  ok "task workspace module complete"
+  warn "jq: MISSING; session tracking inactive until brew install jq"
+fi

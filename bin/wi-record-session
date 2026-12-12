@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# wi-record-session: record an agent session in the current work item's manifest.md and sessions.md.
+# Used by the Pi extension (extensions/pi/workenv-sessions.ts); same shared function as the
+# Claude/Codex SessionStart hook. Never fails, prints nothing.
+#   wi-record-session --agent pi --session-id ID [--transcript PATH] [--cwd DIR]
+exec 2>/dev/null
+_src="${BASH_SOURCE[0]}"
+while [ -L "$_src" ]; do
+  _d="$(cd -P "$(dirname "$_src")" && pwd)"
+  _src="$(readlink "$_src")"
+  case "$_src" in /*) ;; *) _src="$_d/$_src" ;; esac
+done
+BIN_DIR="$(cd -P "$(dirname "$_src")" && pwd)"
+# shellcheck source=../lib/workitem.sh
+. "$BIN_DIR/../lib/workitem.sh" || exit 0
+
+agent=pi sid="" tp="" cwd=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --agent) agent="${2:-pi}"; shift ;;
+    --session-id) sid="${2:-}"; shift ;;
+    --transcript) tp="${2:-}"; shift ;;
+    --cwd) cwd="${2:-}"; shift ;;
+  esac
+  shift
+done
+[ -n "$sid" ] || exit 0
+[ -n "$cwd" ] && [ -d "$cwd" ] && cd "$cwd"
+dir="$(workitem_current)" || exit 0
+[ -d "$dir" ] || exit 0
+workitem_record_session "$dir" "$agent" "$sid" "$tp" "${cwd:-$PWD}"
+exit 0

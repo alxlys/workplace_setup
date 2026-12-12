@@ -98,23 +98,39 @@ Toggles (environment variables):
 
 What it does:
 1. `brew install jq micro` (skipped if present).
-2. `~/.config/micro/settings.json`: jq-merged to contain `"autosave": 5` and `"saveundo": true` (other keys kept; written only
+2. The installer checks that jq is on PATH (`command -v jq`). If not, it prints a loud warning: session tracking and ticket
+   tagging hooks will not work until `brew install jq` is run (the hooks themselves print one line and exit 0 without jq).
+3. `~/.config/micro/settings.json`: jq-merged to contain `"autosave": 5` and `"saveundo": true` (other keys kept; written only
    if changed). `~/.config/micro/backups` is created.
-3. `bin/jt` and `bin/tasks` symlinked into `~/.local/bin`; `~/Documents/tasks` created (`~/Documents/bugs` only if missing).
-4. The protocol block (`templates/agents/work-item-protocol.md`, `{{TICKET_PREFIX}}` substituted) is installed into
+4. `bin/jt` and `bin/tasks` symlinked into `~/.local/bin`; `~/Documents/tasks` created (`~/Documents/bugs` only if missing).
+5. The protocol block (`templates/agents/work-item-protocol.md`, `{{TICKET_PREFIX}}` substituted) is installed into
    `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md` and `~/.pi/agent/AGENTS.md`. An existing block between
    `<!-- workenv:work-item-protocol vN BEGIN -->` and `END -->` (any version) is replaced in place; otherwise it is appended
    after a blank line. Files are created if missing, backed up before change, untouched if the content is identical.
    To change the protocol, edit the repo template and bump `vN`; re-run.
-5. cmux "Task workspace" command in `~/.config/cmux/cmux.json` (`commands` array, entry replaced by name so re-runs do not
+6. cmux "Task workspace" command in `~/.config/cmux/cmux.json` (`commands` array, entry replaced by name so re-runs do not
    duplicate): top-left shell, top-right `micro <work item>/notes.md`, bottom agent pane focused, cwd = `REPO_DIR`. The notes
    pane waits until `jt <ID>` has bound the workspace, then opens that item's notes.md. Then `cmux reload-config` (non-fatal).
    Schema follows https://cmux.com/docs/custom-commands (names/structure confirmed from the docs text; not run on a Mac yet).
-6. `hooks/register.sh` is sourced and `register_claude_hooks` / `register_codex_hooks` are called (skipped with a warning if
+7. `hooks/register.sh` is sourced and `register_claude_hooks` / `register_codex_hooks` are called (skipped with a warning if
    the file is missing). Codex only runs hooks you have trusted: start `codex` and review them once via `/hooks`.
+8. `sessions.md` in every work-item folder (created by `workitem_ensure` and, for old bug folders, on the first recorded
+   session; never restructures anything else): header line + append-only table
+   `| started | agent | session id | transcript | resume | cwd |`, one row per distinct (agent, session id), so repeat
+   SessionStart events (resume/clear/compact) add nothing. The Claude and Codex SessionStart hooks write it through the single
+   shared function `workitem_record_session` (`lib/workitem.sh`), which still writes the `- session ...` lines in manifest.md;
+   `tasks` keeps reading manifest.md, so it needs no change and old folders keep working. Agents are told (protocol block v2 and
+   the README template) to open `sessions.md` and grep the transcripts newest first when context is missing.
+9. Pi: `extensions/pi/workenv-sessions.ts` is symlinked to `~/.pi/agent/extensions/workenv-sessions.ts` (skipped with
+   `WORKENV_SKIP_HOOKS=1`). On `session_start` it calls `bin/wi-record-session` (symlinked into `~/.local/bin`, which must be
+   on pi's PATH) with the session id, `ctx.sessionManager.getSessionFile()` and `ctx.cwd`; the helper resolves the folder like
+   the other hooks and records `pi --session <transcript path>` as the resume command. Ephemeral sessions (no file) are skipped.
+   Verified against the installed `@earendil-works/pi-coding-agent` 0.74.2 docs (`session_start`, `getSessionFile`,
+   `getSessionId`, `pi.exec`, `--session <path|id>`, `~/.pi/agent/extensions/*.ts`). Not run inside pi on the Mac yet: **unverified on the Mac**.
 
 ### Checks
 
+- `command -v jq` succeeds after install (if not, run `brew install jq`; the session hooks need it).
 - `jt TEST-1` in a cmux workspace: workspace renamed/coloured, folder created, path printed last; `tasks` lists it; `tasks TEST-1`.
 - Tagging is explicit only: a prompt line starting with `jt`, `task` or `bug` (any case, optional `:`) plus a ticket key tags the workspace. A bare mention (`see ABC-1`, `check bug ABC-1`) must not. `jt untag` clears it (the `clear-status jira` cmux call is unverified).
 - Late ticket: in a cmux workspace run `jt new demo`, then `jt TEST-1`: the card is renamed `TEST-1 demo`, the folder is unchanged
@@ -133,11 +149,16 @@ What it does:
   cmux terminals (`env | grep CMUX`).
 - `jt` cmux calls (rename / colour / status) use guessed subcommand names; it warns once if they fail.
 - Hooks: start a Claude Code session in a ticket workspace and confirm the manifest gains a session line.
+- sessions.md: start Claude Code, Codex and pi once each in a ticket workspace; `sessions.md` gets exactly one row per agent
+  (transcript path exists, resume command works). Restart/`/clear`/resume the same Claude session: no duplicate row. For pi
+  (unverified on the Mac): confirm the extension loads (no error at startup, `/reload` ok), that a symlinked extension file is
+  picked up (else copy it), that `wi-record-session` is on the PATH pi sees, and that `pi --session <path>` reopens it. A new
+  pi session records its row at startup, even before the first prompt; confirm the file path is final by then.
 
 ### Rollback
 
 - Restore changed files from `~/.workenv-backups/<timestamp>/<original path>`; delete files that did not exist before.
-- `rm ~/.local/bin/jt ~/.local/bin/tasks`. Work-item folders are your data: leave or delete by hand.
+- `rm ~/.local/bin/jt ~/.local/bin/tasks ~/.local/bin/wi-record-session ~/.pi/agent/extensions/workenv-sessions.ts`. Work-item folders are your data: leave or delete by hand.
 - Remove the block between the `workenv:work-item-protocol` markers in the three agent files; remove the "Task workspace"
   entry from `cmux.json` (`cmux reload-config`); remove hook entries via the backups of the Claude/Codex hook configs.
 - Packages (only if wanted): `brew uninstall micro jq`.
