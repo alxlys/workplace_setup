@@ -10,6 +10,8 @@ Nobody may be watching: follow this file exactly.
 - Never edit files outside what `install.sh` does. Do not edit this repo's code to make a run pass.
 - Never delete anything under `~/.workenv-backups/`.
 - Do not invent values for `REPO_DIR`, `TICKET_PREFIX` or `PI_MODEL_ID`. Ask the human, or read `~/.config/workenv/config.env`.
+- `REPO_DIR` is the human's main work git repository (used for worktrees/task workspaces), not this workplace_setup clone.
+- If a brew install, network call or write to `$HOME` is denied by the sandbox, stop and report it to the human. Do not work around it.
 - Keep the clone where it is: hooks, `~/.local/bin` symlinks and the pi extension point into it. Do not move it or run it from a temp dir.
 - `--only`/`--skip` accept only: `cmux`, `task-workspace`, `shell-agent`, `shell-history`.
 
@@ -27,7 +29,7 @@ If any of the three config values is neither saved nor given by the human, ask. 
 
 ## Run
 ```sh
-./install.sh --dry-run --yes      # review the output first
+./install.sh --dry-run --yes      # review the output first; it does not stop on missing Homebrew (only the real run does), so the `command -v brew` preflight check is mandatory. A clean dry-run does not prove brew is present.
 ./install.sh --yes
 ./install.sh --yes --only <module>   # retry one module
 ```
@@ -42,6 +44,8 @@ bash tests/smoke.sh               # again
 ```
 The re-run still prints module headers, `jq on PATH`, and recurring `[warn]` lines (Codex /hooks trust, cmux.json schema, PATH, missing pi); these are normal. `cmux hooks setup` may run again if `cmux hooks status` does not read as done.
 Any `FAIL` in smoke is a failure. `WARN` goes into the report.
+If the config values were passed as exported env vars, `~/.config/workenv/config.env` is not written, so smoke's config.env `WARN`(s) are expected: note them in the report as expected, not as problems.
+If `bash tests/test-workitem.sh` runs longer than 5 minutes, stop it and report that. Do not skip it silently.
 
 ## Known manual steps (hand to the human)
 - Codex: start `codex` and trust the hooks via `/hooks`.

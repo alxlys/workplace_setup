@@ -18,6 +18,9 @@ Human, before handing over:
    Install this workstation setup. Follow AGENTS.md exactly. Use REPO_DIR=<path>, TICKET_PREFIX=<PREFIX>,
    PI_MODEL_ID=<lms-model-id>. Ask me if anything is missing; do not use sudo.
    ```
+   Codex must be started with a sandbox/approval mode that allows network access and writes outside the repo
+   (brew installs, `~/.local/bin`, `~/.zshrc`, `~/.claude`, `~/.codex`, `~/.pi`, `~/.config`, `~/.workenv-backups`),
+   e.g. `codex --sandbox danger-full-access`, or approve those writes when asked.
 4. When it reports back, do the manual steps it lists (Codex `/hooks` trust, a new terminal, etc.).
 
 ## Manual install
