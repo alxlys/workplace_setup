@@ -15,7 +15,7 @@ Usage: install.sh [--dry-run] [--only MODULE]... [--skip MODULE]... [--yes] [--h
   --yes           non-interactive
   --help          show this help
 
-Environment toggles for the cmux module are documented in RUNBOOK.md.
+Environment toggles are per-module; see RUNBOOK.md.
 USAGE
 }
 
@@ -43,17 +43,36 @@ if [ "$(uname -s)" != "Darwin" ] && [ "$DRY_RUN" != "1" ]; then
   die "this installer targets macOS; use --dry-run on other systems"
 fi
 
-# User-specific settings (prompted once, saved to $WORKENV_CONFIG; or export them).
-prompt_config REPO_DIR "Path of your main git repo" "~/code/myrepo"
-REPO_DIR="${REPO_DIR/#\~/$HOME}"; export REPO_DIR
-prompt_config TICKET_PREFIX "Jira ticket key prefix (bug-style keys get the red ladybug)" "ABC for ABC-1234" '^[A-Za-z][A-Za-z0-9]*$'
-
 in_list() {
   local needle="$1"; shift
   local x
   for x in "$@"; do [ "$x" = "$needle" ] && return 0; done
   return 1
 }
+
+if [ "$DRY_RUN" != "1" ] && ! have brew; then
+  die "Homebrew is required: install it from https://brew.sh (needs an admin password, so do it interactively), then re-run"
+fi
+
+case "$ROOT" in
+  /tmp/*|/private/tmp/*|/var/folders/*|/private/var/folders/*)
+    warn "$ROOT is a temporary location; hooks, bin symlinks and the pi extension point into this clone, so keep it at a stable path" ;;
+esac
+
+# Validate --only/--skip names against modules/.
+VALID=()
+for mod in "$ROOT"/modules/[0-9][0-9]-*.sh; do
+  [ -e "$mod" ] || continue
+  b="$(basename "$mod" .sh)"; VALID+=("${b#[0-9][0-9]-}")
+done
+for n in ${ONLY[@]+"${ONLY[@]}"} ${SKIP[@]+"${SKIP[@]}"}; do
+  in_list "$n" "${VALID[@]}" || die "unknown module '$n'; valid modules: ${VALID[*]}"
+done
+
+# User-specific settings (prompted once, saved to $WORKENV_CONFIG; or export them).
+prompt_config REPO_DIR "Path of your main git repo" "~/code/myrepo"
+REPO_DIR="${REPO_DIR/#\~/$HOME}"; export REPO_DIR
+prompt_config TICKET_PREFIX "Jira ticket key prefix (bug-style keys get the red ladybug)" "ABC for ABC-1234" '^[A-Za-z][A-Za-z0-9]*$'
 
 failed=0
 for mod in "$ROOT"/modules/[0-9][0-9]-*.sh; do

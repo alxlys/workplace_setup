@@ -5,17 +5,45 @@ configured machine changes nothing and creates no new backups.
 
 ## Running
 
-1. `./install.sh --dry-run` and review the output.
-2. `./install.sh --yes` (add `--only cmux` to run one module).
-3. Run it a second time: expect only `[skip]` lines (and the PATH warning, if any).
+Agent doing the install: follow `AGENTS.md` (hard rules, preflight, verification, final report).
 
-User settings (nothing machine- or employer-specific is hardcoded): on first run the installer prompts for
-`REPO_DIR` (main git repo path) and `TICKET_PREFIX` (Jira key prefix, letters/digits, e.g. `ABC` for `ABC-1234`; keys with
-this prefix are the "bug" keys). Answers are saved to `~/.config/workenv/config.env` (override with `WORKENV_CONFIG`).
-Export either variable to skip its prompt. With `--yes` and no value the run fails naming the variable to export.
+1. `./install.sh --dry-run --yes` and review the output.
+2. `./install.sh --yes` (add `--only cmux` to run one module; valid names: `cmux`, `task-workspace`, `shell-agent`, `shell-history`; unknown names are rejected).
+3. Run it a second time: expect no `wrote`/`linked`/`installing`/`backed up` lines and no new backup dir (module headers, `jq on PATH` and the recurring Codex-trust, cmux.json-schema and PATH warnings still print).
+4. `bash tests/smoke.sh` (see "Tests and smoke test" below).
+
+Homebrew is a prerequisite and is never installed by this repo (it needs sudo): `install.sh` stops early if `brew` is missing
+(not in dry-run). Also not installed here: Xcode CLT, git, node/npm, pi, claude, codex, LM Studio (a missing pi only warns).
+
+Required settings (nothing machine- or employer-specific is hardcoded): on first run the installer prompts for
+`REPO_DIR` (main git repo path), `TICKET_PREFIX` (Jira key prefix, letters/digits, e.g. `ABC` for `ABC-1234`; keys with
+this prefix are the "bug" keys) and, in module 30, `PI_MODEL_ID` (LM Studio model id from `lms ls`). Answers are saved to
+`~/.config/workenv/config.env` (override with `WORKENV_CONFIG`). Export a variable to skip its prompt. With `--yes` and no
+value (exported or saved) the run fails naming the variable to export:
+
+```sh
+export REPO_DIR=<path-to-main-repo> TICKET_PREFIX=<PREFIX> PI_MODEL_ID=<lms-model-id>
+./install.sh --yes
+```
+
+Stable repo path: hooks, the `~/.local/bin` symlinks and the pi extension point into this clone. Keep it where it is after
+installing; if you move it, re-run `./install.sh --yes` from the new location. `install.sh` warns when the repo is in a temp dir.
 
 Modules live in `modules/NN-name.sh`. Backups: `~/.workenv-backups/<timestamp>/<original absolute path>`
 (created only when a file is actually changed, once per file per run).
+
+### Environment variables
+
+| Variable | Used by | Meaning |
+|---|---|---|
+| `REPO_DIR`, `TICKET_PREFIX`, `PI_MODEL_ID` | install.sh, 20, 30 | required settings above |
+| `WORKENV_CONFIG` | all | config file (default `~/.config/workenv/config.env`) |
+| `WORKENV_BACKUP_ROOT` | all | backup root (default `~/.workenv-backups`) |
+| `WORKENV_ROOT` | modules | repo root; set by `install.sh` |
+| `WORKENV_ZSHRC` | 30, 40 | zshrc to edit instead of `~/.zshrc` |
+| `WORKENV_LMSTUDIO_URL` | 30 | LM Studio base URL (default `http://127.0.0.1:1234/v1`) |
+| `WORKENV_INSTALL_ZED`, `WORKENV_INSTALL_SMERGE`, `WORKENV_INSTALL_GLOW` | 10, 30 | install optional casks/formulae |
+| `WORKENV_SKIP_*` and other toggles | per module | see each section below |
 
 ## Section 1: cmux (`modules/10-cmux.sh`)
 
@@ -163,31 +191,6 @@ What it does:
   entry from `cmux.json` (`cmux reload-config`); remove hook entries via the backups of the Claude/Codex hook configs.
 - Packages (only if wanted): `brew uninstall micro jq`.
 
-## Section 4: shell history (`modules/40-shell-history.sh`)
-
-Installs `zsh-autosuggestions` and `atuin` (skipped if present), and keeps one managed block in `~/.zshrc`, delimited by
-`# >>> workplace_setup: shell-history >>>` / `# <<< workplace_setup: shell-history <<<`. A re-run replaces the block in place; text
-outside it is never touched. The block is appended at the end of the file on first install, so the section 3 (`30-`) "pi" block
-precedes autosuggestions. The block sets `ZSH_AUTOSUGGEST_STRATEGY=(history completion)`, sources autosuggestions from the brew
-prefix, then runs `atuin init zsh --disable-up-arrow`.
-Existing history is imported once with `atuin import auto`; success writes `~/.local/state/workenv/atuin-imported` (a failed
-import warns and is retried next run; `WORKENV_SKIP_ATUIN_IMPORT=1` disables it). Atuin sync is left off: no `atuin register/login`,
-and no Atuin config file is written.
-
-### Checks on the Mac
-
-- Open a new zsh: typing the start of an earlier command shows a grey inline suggestion; Right arrow accepts it.
-- Ctrl-R opens the Atuin fuzzy search UI, with your old history in it.
-- Up arrow recalls the previous command like plain zsh history (not the Atuin UI).
-- `atuin status` reports not logged in / no sync; `~/.config/atuin/config.toml` has no `sync_address` or `auto_sync = true`.
-- `grep -c 'workplace_setup: shell-history >>>' ~/.zshrc` prints `1`, also after `./install.sh --yes --only shell-history` a second time
-  (all `[skip]`, no new backup, import skipped).
-
-### Rollback
-
-- Delete the block between the `shell-history` markers in `~/.zshrc` (or restore from `~/.workenv-backups/<timestamp>/`); `rm ~/.local/state/workenv/atuin-imported`.
-- Packages (only if wanted): `brew uninstall atuin zsh-autosuggestions`.
-
 ## Section 3: shell agent, pi + LM Studio (`modules/30-shell-agent.sh`)
 
 Adds a marked block (`# workenv:shell-agent v1 BEGIN/END`, source `templates/shell-agent/agent.zsh`) to `~/.zshrc` and an
@@ -195,7 +198,7 @@ Adds a marked block (`# workenv:shell-agent v1 BEGIN/END`, source `templates/she
 
 - Prompts once for `PI_MODEL_ID` (the id from `lms ls`; saved to `~/.config/workenv/config.env`; export it to skip the prompt). It is baked into the block as the default `AGENT_MODEL`.
 - `models.json` is merged with jq (backed up first): only `providers.lmstudio` (`baseUrl` `http://127.0.0.1:1234/v1`, override `WORKENV_LMSTUDIO_URL`; `api` `openai-completions`; `apiKey` `lm-studio`) is set and the model id added if missing. Other providers/models are untouched. Invalid JSON is left alone with a warning.
-- The `~/.zshrc` block is replaced in place on re-run. First install inserts it ABOVE a `source ...zsh-autosuggestions...` line if one exists, else appends. **Section 4 (autosuggestions) must add its source line AFTER this block** (the widget wrapper must exist before autosuggestions wraps `accept-line`).
+- The `~/.zshrc` block is replaced in place on re-run. First install inserts it ABOVE a `source ...zsh-autosuggestions...` line if one exists (and also above module 40's `# >>> workplace_setup: shell-history >>>` marker if present), else appends. **Section 4 (autosuggestions) must add its source line AFTER this block** (the widget wrapper must exist before autosuggestions wraps `accept-line`).
 - `WORKENV_INSTALL_GLOW=1` installs glow; if glow is on PATH answers are piped through `glow -`, else printed plain. pi itself is not installed by the module (warns; `npm install -g @earendil-works/pi-coding-agent`).
 - Commands: `/agent <prompt>` (one-shot answer in the terminal, normal pi session so `pi -c` reopens it), `/agent` (pi UI), `/fix [prompt]` (suggestion placed on the prompt with `print -z`, never run), `ask <q>` (no terminal context).
   Context = last command, exit code (preexec/precmd hooks), last `AGENT_LINES` (default 80) pane lines via `cmux capture-pane --scrollback --lines N`; skipped silently outside cmux.
@@ -229,3 +232,36 @@ Section 3 addenda:
 - Known limitation: a user-defined `precmd()` function runs before `precmd_functions`; if it changes `$?`, the exit code sent as context can be wrong. Prefer `add-zsh-hook precmd` for your own hooks.
 - Only a top-level (unindented) `source`/`.` autosuggestions line counts as the insertion point; an indented one (inside an `if`) is ignored and the block is appended instead, so move that line below the block by hand.
 - Also to confirm on the Mac: model ids containing `:` or `/` in `--model`, and prompts starting with `-` or `@` (not guarded with `--`).
+
+## Section 4: shell history (`modules/40-shell-history.sh`)
+
+Installs `zsh-autosuggestions` and `atuin` (skipped if present), and keeps one managed block in `~/.zshrc`, delimited by
+`# >>> workplace_setup: shell-history >>>` / `# <<< workplace_setup: shell-history <<<`. A re-run replaces the block in place; text
+outside it is never touched. The block is appended at the end of the file on first install, so the section 3 (`30-`) "pi" block
+precedes autosuggestions. The block sets `ZSH_AUTOSUGGEST_STRATEGY=(history completion)`, sources autosuggestions from the brew
+prefix, then runs `atuin init zsh --disable-up-arrow`.
+Existing history is imported once with `atuin import auto`; success writes `~/.local/state/workenv/atuin-imported` (a failed
+import warns and is retried next run; `WORKENV_SKIP_ATUIN_IMPORT=1` disables it). Atuin sync is left off: no `atuin register/login`,
+and no Atuin config file is written.
+
+### Checks on the Mac
+
+- Open a new zsh: typing the start of an earlier command shows a grey inline suggestion; Right arrow accepts it.
+- Ctrl-R opens the Atuin fuzzy search UI, with your old history in it.
+- Up arrow recalls the previous command like plain zsh history (not the Atuin UI).
+- `atuin status` reports not logged in / no sync; `~/.config/atuin/config.toml` has no `sync_address` or `auto_sync = true`.
+- `grep -c 'workplace_setup: shell-history >>>' ~/.zshrc` prints `1`, also after `./install.sh --yes --only shell-history` a second time
+  (all `[skip]`, no new backup, import skipped).
+
+### Rollback
+
+- Delete the block between the `shell-history` markers in `~/.zshrc` (or restore from `~/.workenv-backups/<timestamp>/`); `rm ~/.local/state/workenv/atuin-imported`.
+- Packages (only if wanted): `brew uninstall atuin zsh-autosuggestions`.
+
+## Tests and smoke test
+
+- `bash tests/test-zshrc-block.sh` and `bash tests/test-workitem.sh`: unit-style tests, safe anywhere.
+- `bash tests/smoke.sh`: read-only post-install check of commands, symlinks, managed blocks (each exactly once, section 3
+  before section 4 in `~/.zshrc`), JSON files, hooks, lazygit pager and `config.env`. Prints `PASS`/`FAIL`/`WARN` per check,
+  exits 1 on any FAIL. `--only <module>` / `--skip <module>` mirror `install.sh`; `--live` adds WARN-only checks (LM Studio
+  endpoint, `cmux hooks status`, `atuin status`). Safe to re-run.

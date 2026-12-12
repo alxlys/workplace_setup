@@ -68,7 +68,7 @@ else
   warn "cmux unavailable; skipping cmux hooks setup"
 fi
 
-# ---------------------------------------------------------------- 4. wt helper
+# ---------------------------------------------------------------- 3. wt helper
 run mkdir -p "$HOME/.local/bin"
 link_file "$ROOT/bin/wt" "$HOME/.local/bin/wt"
 case ":$PATH:" in
@@ -76,7 +76,7 @@ case ":$PATH:" in
   *) warn "$HOME/.local/bin is not on PATH; add it to your shell profile to use 'wt'" ;;
 esac
 
-# ---------------------------------------------------------------- 5. lazygit + delta
+# ---------------------------------------------------------------- 4. lazygit + delta
 brew_install lazygit
 brew_install git-delta
 if [ "$WORKENV_INSTALL_ZED" = "1" ]; then brew_cask_install zed /Applications/Zed.app; fi

@@ -17,22 +17,6 @@ ROOT="${WORKENV_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 
 prompt_config PI_MODEL_ID "LM Studio model id for pi (run: lms ls)" "qwen/qwen3-coder-30b" '^[A-Za-z0-9._:/@+-]+$'
 
-# json_merge_file PATH JQ_FILTER [jq args...]: same helper as modules/20-task-workspace.sh.
-json_merge_file() {
-  local path="$1" filter="$2"; shift 2
-  local cur="{}" new
-  if ! have jq; then
-    if is_dry; then printf '[dry ] merge %s (jq not installed yet)\n' "$path"; return 0; fi
-    warn "jq missing; cannot merge $path"; return 1
-  fi
-  if [ -s "$path" ]; then
-    cur="$(cat "$path")"
-    printf '%s' "$cur" | jq -e . >/dev/null 2>&1 || { warn "$path is not valid JSON; leaving it alone"; return 1; }
-  fi
-  new="$(printf '%s' "$cur" | jq "$@" "$filter")"
-  printf '%s\n' "$new" | write_file_if_changed "$path"
-}
-
 # ---------------------------------------------------------------- 1. packages
 if have brew || is_dry; then
   brew_install jq
@@ -58,7 +42,8 @@ json_merge_file "$HOME/.pi/agent/models.json" "$MODELS_FILTER" --arg url "$WORKE
 BLOCK_SRC="$ROOT/templates/shell-agent/agent.zsh"
 BEGIN_RE='# workenv:shell-agent v[^ ]* BEGIN'
 END_RE='# workenv:shell-agent v[^ ]* END'
-AUTOSUG_RE='^(source|[.])[[:space:]].*zsh-autosuggestions'   # top-level (unindented) lines only
+# Top-level source line, or module 40's block (its source line is an indented && continuation).
+AUTOSUG_RE='^(source|[.])[[:space:]].*zsh-autosuggestions|^# >>> workplace_setup: shell-history >>>'
 
 # install_zsh_block FILE: replace an existing block in place; else insert above the first
 # zsh-autosuggestions source line; else append.

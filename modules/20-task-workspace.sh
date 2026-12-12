@@ -22,22 +22,6 @@ REPO_DIR="${REPO_DIR/#\~/$HOME}"; export REPO_DIR
 prompt_config TICKET_PREFIX "Jira ticket key prefix (bug-style keys get the red ladybug)" "ABC for ABC-1234" '^[A-Za-z][A-Za-z0-9]*$'
 TICKET_PREFIX="$(printf '%s' "$TICKET_PREFIX" | tr '[:lower:]' '[:upper:]')"; export TICKET_PREFIX
 
-# json_merge_file PATH JQ_FILTER [jq args...]: merge into PATH (or create it), write only if changed.
-# The filter receives the existing document (or {}) as input.
-json_merge_file() {
-  local path="$1" filter="$2"; shift 2
-  local cur="{}" new
-  if ! have jq; then
-    if is_dry; then printf '[dry ] merge %s (jq not installed yet)\n' "$path"; return 0; fi
-    warn "jq missing; cannot merge $path"; return 1
-  fi
-  if [ -s "$path" ]; then
-    cur="$(cat "$path")"
-    printf '%s' "$cur" | jq -e . >/dev/null 2>&1 || { warn "$path is not valid JSON; leaving it alone"; return 1; }
-  fi
-  new="$(printf '%s' "$cur" | jq "$@" "$filter")"
-  printf '%s\n' "$new" | write_file_if_changed "$path"
-}
 
 # ---------------------------------------------------------------- 1. packages
 if have brew || is_dry; then

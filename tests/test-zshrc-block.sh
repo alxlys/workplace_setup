@@ -33,4 +33,26 @@ check "creates missing file" '[ "$(count "$B")" = 1 ]'
 printf 'noeol' >"$F"; printf 'a\n' | managed_block "$F" x >/dev/null
 check "file without trailing newline" 'head -n1 "$F" | grep -qx noeol && [ "$(count "$B")" = 1 ]'
 
+
+# backslashes in body survive (awk -v would mangle them) and re-apply is a byte-identical no-op
+F3="$T/zshrc3"; printf 'export A=1\n' >"$F3"
+BS="$(printf 'X=1\n[ -r /p/z.zsh ] && \\\n  source /p/z.zsh\nlit \\n here')"
+printf '%s\n' "$BS" | managed_block "$F3" bs >/dev/null
+rm -rf "$T/bk"; cp "$F3" "$T/bs-before"
+printf '%s\n' "$BS" | managed_block "$F3" bs >/dev/null
+check "backslash body verbatim" 'grep -qxF -- "[ -r /p/z.zsh ] && \\" "$F3" && grep -qxF -- "  source /p/z.zsh" "$F3" && grep -qxF -- "lit \\n here" "$F3"'
+check "backslash body re-run byte-identical" 'cmp -s "$F3" "$T/bs-before"'
+check "backslash body re-run makes no backup" '[ -z "$(find "$T/bk" -type f 2>/dev/null)" ]'
+
+# order: module 40's block present first, then 30's installer must insert before it
+cat >"$T/m30.sh" <<'M30'
+ROOT="$1"; PI_MODEL_ID=m; WORKENV_ZSHRC="$2"
+. "$ROOT/lib/common.sh" >/dev/null
+src="$(sed -n '/^AUTOSUG_RE=/p;/^install_zsh_block()/,/^}/p;/^BLOCK_SRC=/p;/^BEGIN_RE=/p;/^END_RE=/p' "$ROOT/modules/30-shell-agent.sh")"
+eval "$src"; install_zsh_block "$WORKENV_ZSHRC"
+M30
+F2="$T/zshrc2"; printf 'export A=1\n' >"$F2"
+printf 'X=1\n[ -r /p/zsh-autosuggestions.zsh ] && \\n  source /p/zsh-autosuggestions.zsh\n' | managed_block "$F2" shell-history >/dev/null
+bash "$T/m30.sh" "$ROOT" "$F2" >/dev/null 2>&1
+check "module 30 block lands before module 40 block" '[ "$(grep -n "workenv:shell-agent v.* BEGIN" "$F2" | head -1 | cut -d: -f1)" -lt "$(grep -n "workplace_setup: shell-history >>>" "$F2" | cut -d: -f1)" ]'
 [ "$fails" = 0 ] && echo "ALL PASS" || { echo "$fails FAILED"; exit 1; }

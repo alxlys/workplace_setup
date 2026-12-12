@@ -162,7 +162,9 @@ managed_block() {
   [ -f "$path" ] && cur="$(cat "$path"; printf x)" && cur="${cur%x}"
   {
     if printf '%s' "$cur" | grep -qxF "$begin"; then
-      printf '%s' "$cur" | awk -v b="$begin" -v e="$end" -v body="$body" '
+      # Values go via ENVIRON, not -v: awk -v interprets backslash escapes (e.g. a trailing `\`).
+      printf '%s' "$cur" | WB_B="$begin" WB_E="$end" WB_BODY="$body" awk '
+        BEGIN { b = ENVIRON["WB_B"]; e = ENVIRON["WB_E"]; body = ENVIRON["WB_BODY"] }
         $0 == b { print b; print body; print e; skipping = 1; next }
         skipping && $0 == e { skipping = 0; next }
         !skipping { print }'
@@ -173,4 +175,21 @@ managed_block() {
       printf '%s\n%s\n%s\n' "$begin" "$body" "$end"
     fi
   } | write_file_if_changed "$path"
+}
+
+# json_merge_file PATH JQ_FILTER [jq args...]: merge into PATH (or create it), write only if changed.
+# The filter receives the existing document (or {}) as input.
+json_merge_file() {
+  local path="$1" filter="$2"; shift 2
+  local cur="{}" new
+  if ! have jq; then
+    if is_dry; then printf '[dry ] merge %s (jq not installed yet)\n' "$path"; return 0; fi
+    warn "jq missing; cannot merge $path"; return 1
+  fi
+  if [ -s "$path" ]; then
+    cur="$(cat "$path")"
+    printf '%s' "$cur" | jq -e . >/dev/null 2>&1 || { warn "$path is not valid JSON; leaving it alone"; return 1; }
+  fi
+  new="$(printf '%s' "$cur" | jq "$@" "$filter")"
+  printf '%s\n' "$new" | write_file_if_changed "$path"
 }
