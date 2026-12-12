@@ -79,3 +79,62 @@ Test Zed's Java extension (jdtls) on one real worktree: go-to-definition, find r
 - `rm ~/.local/bin/wt`.
 - Packages (only if wanted): `brew uninstall lazygit git-delta`; `brew uninstall --cask cmux zed sublime-merge`.
 - cmux hooks: see `cmux hooks --help` for an uninstall/remove subcommand.
+
+## Section 2: task workspace (`modules/20-task-workspace.sh`)
+
+One cmux workspace = one ticket. Each ticket has a work-item folder (`~/Documents/tasks/<ID>/`, or
+`~/Documents/bugs/<ID>/` for keys starting with `TICKET_PREFIX`) with README.md, progress.md, notes.md, manifest.md and
+`artifacts/`, kept current by agents so a fresh agent can resume from it. Commands: `jt <ID> [title]` (tag the workspace,
+create/bind the folder; `jt new <words>` before a ticket exists), `tasks` (list), `tasks <ID>`, `tasks attach <ID>`.
+
+Toggles (environment variables):
+
+| Variable | Effect |
+|---|---|
+| `WORKENV_SKIP_AGENT_DOCS=1` | do not install the protocol block into the agent instruction files |
+| `WORKENV_SKIP_HOOKS=1` | do not register the Claude Code / Codex hooks |
+| `WORKENV_SKIP_CMUX_LAYOUT=1` | do not add the "Task workspace" command to `cmux.json` |
+| `WORKENV_SKIP_MICRO=1` | do not install/configure micro |
+
+What it does:
+1. `brew install jq micro` (skipped if present).
+2. `~/.config/micro/settings.json`: jq-merged to contain `"autosave": 5` and `"saveundo": true` (other keys kept; written only
+   if changed). `~/.config/micro/backups` is created.
+3. `bin/jt` and `bin/tasks` symlinked into `~/.local/bin`; `~/Documents/tasks` created (`~/Documents/bugs` only if missing).
+4. The protocol block (`templates/agents/work-item-protocol.md`, `{{TICKET_PREFIX}}` substituted) is installed into
+   `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md` and `~/.pi/agent/AGENTS.md`. An existing block between
+   `<!-- workenv:work-item-protocol vN BEGIN -->` and `END -->` (any version) is replaced in place; otherwise it is appended
+   after a blank line. Files are created if missing, backed up before change, untouched if the content is identical.
+   To change the protocol, edit the repo template and bump `vN`; re-run.
+5. cmux "Task workspace" command in `~/.config/cmux/cmux.json` (`commands` array, entry replaced by name so re-runs do not
+   duplicate): top-left shell, top-right `micro <work item>/notes.md`, bottom agent pane focused, cwd = `REPO_DIR`. The notes
+   pane waits until `jt <ID>` has bound the workspace, then opens that item's notes.md. Then `cmux reload-config` (non-fatal).
+   Schema follows https://cmux.com/docs/custom-commands (names/structure confirmed from the docs text; not run on a Mac yet).
+6. `hooks/register.sh` is sourced and `register_claude_hooks` / `register_codex_hooks` are called (skipped with a warning if
+   the file is missing). Codex only runs hooks you have trusted: start `codex` and review them once via `/hooks`.
+
+### Checks
+
+- `jt TEST-1` in a cmux workspace: workspace renamed/coloured, folder created, path printed last; `tasks` lists it; `tasks TEST-1`.
+- `micro` edit a file, wait ~5 s: autosave happens; files appear in `~/.config/micro/backups` while editing, and undo history
+  survives reopening (`saveundo`).
+- `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.pi/agent/AGENTS.md` each contain exactly one protocol block, with your prefix.
+- Re-run `./install.sh --yes --only task-workspace`: all `[skip]`, no new backup directory.
+
+### Manual checks on the Mac (unconfirmed)
+
+- The "Task workspace" command shows up in cmux (command palette / "+" menu) with the right layout, focus on the agent pane,
+  and the notes pane opening `notes.md` after `jt <ID>`. If cmux rejects the JSON, compare with
+  https://cmux.com/docs/custom-commands and adjust `TW_FILTER` in the module.
+- `CMUX_WORKSPACE_ID` is the env var name `lib/workitem.sh` and the notes pane use to key the workspace; confirm it exists in
+  cmux terminals (`env | grep CMUX`).
+- `jt` cmux calls (rename / colour / status) use guessed subcommand names; it warns once if they fail.
+- Hooks: start a Claude Code session in a ticket workspace and confirm the manifest gains a session line.
+
+### Rollback
+
+- Restore changed files from `~/.workenv-backups/<timestamp>/<original path>`; delete files that did not exist before.
+- `rm ~/.local/bin/jt ~/.local/bin/tasks`. Work-item folders are your data: leave or delete by hand.
+- Remove the block between the `workenv:work-item-protocol` markers in the three agent files; remove the "Task workspace"
+  entry from `cmux.json` (`cmux reload-config`); remove hook entries via the backups of the Claude/Codex hook configs.
+- Packages (only if wanted): `brew uninstall micro jq`.

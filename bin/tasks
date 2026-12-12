@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# tasks: list and inspect per-ticket work items (folders under the tasks and bugs roots).
+#   tasks                list 20 most recently modified items
+#   tasks <ID>           folder path, progress summary, sessions with resume commands
+#   tasks attach <ID>    run jt <ID> in this workspace (re-tag + bind) and show resume commands
+set -euo pipefail
+
+_src="${BASH_SOURCE[0]}"
+while [ -L "$_src" ]; do
+  _d="$(cd -P "$(dirname "$_src")" && pwd)"
+  _src="$(readlink "$_src")"
+  case "$_src" in /*) ;; *) _src="$_d/$_src" ;; esac
+done
+BIN_DIR="$(cd -P "$(dirname "$_src")" && pwd)"
+# shellcheck source=../lib/workitem.sh
+. "$BIN_DIR/../lib/workitem.sh"
+
+usage() {
+  sed -n '2,5p' "$0" | sed 's/^# \{0,1\}//' >&2
+  exit "${1:-2}"
+}
+die() { echo "tasks: $*" >&2; exit 1; }
+
+mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo 0; }
+fmt_time() { date -r "$1" '+%Y-%m-%d %H:%M' 2>/dev/null || date -d "@$1" '+%Y-%m-%d %H:%M' 2>/dev/null || echo "$1"; }
+
+# newest_mtime DIR: mtime of the most recently modified entry (or DIR itself).
+newest_mtime() {
+  local n
+  n="$(ls -t "$1" 2>/dev/null | sed -n 1p)"
+  if [ -n "$n" ]; then mtime "$1/$n"; else mtime "$1"; fi
+}
+
+item_title() {
+  local d="$1" t=""
+  [ -f "$d/manifest.md" ] && t="$(sed -n 's/^title: *//p' "$d/manifest.md" | head -n1)"
+  if [ -z "$t" ] && [ -f "$d/README.md" ]; then
+    t="$(sed -n 's/^# *//p' "$d/README.md" | head -n1)"
+  fi
+  printf '%s' "${t:--}"
+}
+
+session_count() {
+  [ -f "$1/manifest.md" ] || { echo 0; return; }
+  grep -c '^- session' "$1/manifest.md" || true
+}
+
+print_sessions() {
+  local m="$1/manifest.md"
+  [ -f "$m" ] || return 0
+  sed -n 's/^- session \([^ ]*\) \([^ ]*\) \([^ ]*\) resume: `\([^`]*\)`.*/  \1 \3  \4/p' "$m"
+}
+
+list_items() {
+  local root kind d e
+  {
+    for root in "$WORKITEM_TASKS_ROOT:task" "$WORKITEM_BUGS_ROOT:bug"; do
+      kind="${root##*:}"; root="${root%:*}"
+      [ -d "$root" ] || continue
+      for d in "$root"/*/; do
+        [ -d "$d" ] || continue
+        d="${d%/}"
+        e="$(newest_mtime "$d")"
+        printf '%s\t%s\t%s\t%s\n' "$e" "$kind" "$(basename "$d")" "$d"
+      done
+    done
+  } | sort -rn | head -n 20 | while IFS="$(printf '\t')" read -r e kind id d; do
+    printf '%-24s %-5s %-40s %3s  %s\n' "$id" "$kind" "$(item_title "$d" | cut -c1-40)" \
+      "$(session_count "$d")" "$(fmt_time "$e")"
+  done
+}
+
+show_item() {
+  local id="$1" dir p
+  dir="$(workitem_dir "$id")"
+  [ -d "$dir" ] || die "no work item: $id"
+  printf '%s\n' "$dir"
+  p="$dir/progress.md"
+  if [ -f "$p" ]; then
+    echo
+    awk '/^## /{exit} /^Status:/{print; exit}' "$p"
+    awk '/^## /{on=($0 ~ /^## (Next|Status)/)} on' "$p"
+  fi
+  echo
+  echo "sessions:"
+  print_sessions "$dir"
+}
+
+[ $# -ge 1 ] || { list_items; exit 0; }
+case "$1" in
+  -h|--help) usage 0 ;;
+  attach)
+    [ $# -ge 2 ] || usage 2
+    dir="$("$BIN_DIR/jt" "$2" | tail -n1)"
+    echo "$dir"
+    echo "sessions:"
+    print_sessions "$dir"
+    ;;
+  *) show_item "$1" ;;
+esac

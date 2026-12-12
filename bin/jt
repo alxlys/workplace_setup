@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# jt: bind the current cmux workspace to a ticket work item (folder of docs agents keep updated).
+#   jt <TICKET|slug> [title...]   ensure folder, bind workspace, tag it in cmux
+#   jt new <short words...>       start a dated slug item before a ticket exists
+# A ticket given while the workspace is bound to a slug folder renames that folder.
+# Prints the work item folder on the last line.
+set -euo pipefail
+
+_src="${BASH_SOURCE[0]}"
+while [ -L "$_src" ]; do
+  _d="$(cd -P "$(dirname "$_src")" && pwd)"
+  _src="$(readlink "$_src")"
+  case "$_src" in /*) ;; *) _src="$_d/$_src" ;; esac
+done
+BIN_DIR="$(cd -P "$(dirname "$_src")" && pwd)"
+# shellcheck source=../lib/workitem.sh
+. "$BIN_DIR/../lib/workitem.sh"
+
+usage() {
+  sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//' >&2
+  exit "${1:-2}"
+}
+die() { echo "jt: $*" >&2; exit 1; }
+
+JT_WARNED=0
+# jt_cmux OP ARG...: the only place cmux is called. OP: rename TITLE | color HEX | status ID HEX ICON.
+# Quiet no-op outside cmux; tries candidate subcommands; warns once on failure, never fails jt.
+jt_cmux() {
+  command -v cmux >/dev/null 2>&1 || return 0
+  [ -n "${CMUX_WORKSPACE_ID:-}" ] || return 0
+  local op="$1"; shift
+  case "$op" in
+    rename)
+      cmux rename-workspace "$1" >/dev/null 2>&1 ||
+      cmux workspace-action --action rename --title "$1" >/dev/null 2>&1 ||
+      cmux workspace-action rename "$1" >/dev/null 2>&1 ;;
+    color)
+      cmux workspace-action --action set-color --color "$1" >/dev/null 2>&1 ||
+      cmux workspace-action set-color "$1" >/dev/null 2>&1 ;;
+    status)
+      cmux set-status jira "$1" --color "$2" --icon "$3" >/dev/null 2>&1 ;;
+    *) return 0 ;;
+  esac && return 0
+  if [ "$JT_WARNED" = 0 ]; then
+    JT_WARNED=1
+    echo "jt: warning: cmux '$op' failed (subcommand names unconfirmed); continuing" >&2
+  fi
+  return 0
+}
+
+[ $# -ge 1 ] || usage 2
+case "$1" in -h|--help) usage 0 ;; esac
+
+if [ "$1" = new ]; then
+  shift
+  [ $# -ge 1 ] || die "usage: jt new <short words...>"
+  title="$*"
+  id="$(workitem_slug "$title")"
+else
+  arg="$1"; shift
+  title="$*"
+  if id="$(workitem_find_ticket "$arg")"; then :; else id="$arg"; fi
+  case "$id" in */*|.*|"") die "invalid id: $id" ;; esac
+fi
+
+if workitem_is_ticket "$id"; then
+  if cur="$(workitem_current)" && [ -n "$cur" ]; then
+    curname="$(basename "$cur")"
+    if [ "$cur" = "$WORKITEM_TASKS_ROOT/$curname" ] && [ "$curname" != "$id" ] &&
+       [[ "$curname" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}- ]]; then
+      workitem_rename "$curname" "$id" >/dev/null || true
+    fi
+  fi
+fi
+
+repo="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+dir="$(workitem_ensure "$id" "$title" "$repo")"
+workitem_bind "$dir"
+
+kind="$(workitem_kind "$id")"
+if [ -n "$title" ]; then label="$id $title"; else label="$id"; fi
+if [ "$kind" = bug ]; then color='#e5484d'; icon=ladybug; else color='#30a46c'; icon=checklist; fi
+jt_cmux rename "$label"
+jt_cmux color "$color"
+jt_cmux status "$id" "$color" "$icon"
+
+printf '%s\n' "$dir"
