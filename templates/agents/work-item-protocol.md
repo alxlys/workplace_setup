@@ -7,10 +7,10 @@ Every ticket/task has one folder holding its full context and progress, so any f
 ## Location
 - Bugs (keys starting with `{{TICKET_PREFIX}}`): `~/Documents/bugs/<ID>/`. These already exist and are actively maintained: never delete, rename or restructure existing files. If README.md/progress.md are missing, create them by summarising what is there; leave old files in place.
 - Everything else: `~/Documents/tasks/<ID>/`.
-- No Jira id yet: `~/Documents/tasks/<yyyy-mm-dd>-<short-slug>/`; `jt <ID>` renames it once the id is known.
-- When given a ticket, run `jt <ID>` first: it tags the cmux workspace and creates/binds the folder (path on the last output line).
-- Claude Code runs it automatically via a hook; re-running is harmless.
-- Codex and pi must run it themselves.
+- No Jira id yet: `~/Documents/tasks/<yyyy-mm-dd>-<short-slug>/`.
+- This workspace's folder is fixed for its life. A ticket arriving later never changes where you write: `jt <ID>` keeps the folder, records the ticket in manifest.md, links `<ID>` to it and renames the card. Never move or rename the folder.
+- Never run `jt` yourself unless the user's message has a marker line: `jt <ID>`, `task <ID>` or `bug <ID>` at the start of a line. Tickets you are asked to read or check are context only; they never tag the workspace or change your folder.
+- Claude Code and Codex hooks act on marker lines automatically; pi has no hook, so pi runs `jt <ID>` itself when it sees one (path on the last output line). `jt untag` removes the ticket.
 
 ## Files
 - `README.md`: entry point. Rewrite in place, keep current, <= ~120 lines. Contents, in order:

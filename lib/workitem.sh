@@ -18,8 +18,8 @@
 #   - session <agent> <session-id> <ISO time> resume: `<command>` transcript: <path>
 #
 # API: workitem_is_ticket, workitem_find_ticket, workitem_kind, workitem_dir, workitem_slug,
-#      workitem_ensure, workitem_rename, workitem_manifest_append, workitem_record_session,
-#      workitem_current, workitem_bind.
+#      workitem_ensure, workitem_manifest_get, workitem_title, workitem_tag, workitem_manifest_append, workitem_record_session,
+#      workitem_current, workitem_bind, workitem_realpath, workitem_auto_title, workitem_lock/unlock, workitem_marker_ticket, workitem_untag.
 
 # _wi_realdir FILE: absolute dir of FILE after following symlinks (no readlink -f; macOS-safe).
 _wi_realdir() {
@@ -149,38 +149,78 @@ workitem_ensure() {
   printf '%s\n' "$dir"
 }
 
-workitem_rename() {
-  local old="$1" new="$2" src dst tmp f
-  src="$WORKITEM_TASKS_ROOT/$old"
-  dst="$(workitem_dir "$new")"
-  if [ ! -d "$src" ]; then
-    echo "workitem: no such folder to rename: $src" >&2
-    return 1
+# workitem_manifest_get DIR KEY: first value of "KEY:" in DIR/manifest.md (empty if none).
+workitem_manifest_get() {
+  sed -n "s/^$2: *//p" "$1/manifest.md" 2>/dev/null | head -n1
+}
+
+# workitem_title DIR: manifest title, else the folder name's words (date prefix stripped, dashes -> spaces).
+workitem_title() {
+  local t base
+  t="$(workitem_manifest_get "$1" title)"
+  if [ -z "$t" ]; then
+    base="$(basename "$1")"
+    t="$(printf '%s' "$base" | sed -e 's/^[0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}-//' -e 's/-/ /g')"
   fi
-  if [ -e "$dst" ]; then
-    echo "workitem: $dst already exists; leaving $src untouched" >&2
-    printf '%s\n' "$dst"
-    return 0
+  printf '%s\n' "$t"
+}
+
+# workitem_tag DIR ID: record ticket ID in DIR's manifest and link workitem_dir ID -> DIR. Never moves DIR.
+# Warns on stderr (and still succeeds) when the alias path is already taken by something else.
+workitem_tag() {
+  local dir="$1" id="$2" m="$1/manifest.md" old alias
+  if [ ! -e "$m" ]; then
+    printf '# Manifest: %s\nstarted: %s\nkind: %s\n' "$(basename "$dir")" "$(_wi_now)" "$(workitem_kind "$id")" >"$m"
   fi
-  mkdir -p "$(dirname "$dst")"
-  mv "$src" "$dst"
-  if [ -f "$dst/manifest.md" ] && _wi_ours "$dst/manifest.md"; then
-    tmp="$(mktemp "${TMPDIR:-/tmp}/workitem.XXXXXX")"
-    sed "1s|^# Manifest:.*|# Manifest: $(_wi_esc "$new")|" "$dst/manifest.md" >"$tmp" && cat "$tmp" >"$dst/manifest.md"
-    rm -f "$tmp"
-    _wi_set_line "$dst/manifest.md" ticket "$new"
-    _wi_set_line "$dst/manifest.md" kind "$(workitem_kind "$new")"
-    tmp="$(mktemp "${TMPDIR:-/tmp}/workitem.XXXXXX")"
-    sed "s|^notes:.*|notes: $(_wi_esc "$dst")/notes.md|" "$dst/manifest.md" >"$tmp" && cat "$tmp" >"$dst/manifest.md"
-    rm -f "$tmp"
+  old="$(workitem_manifest_get "$dir" ticket)"
+  if [ "$old" != "$id" ]; then
+    _wi_set_line "$m" ticket "$id"
+    if [ -n "$old" ]; then workitem_manifest_append "$dir" "- note $(_wi_now): ticket changed $old -> $id"; fi
   fi
-  for f in README.md progress.md notes.md; do
-    [ -f "$dst/$f" ] || continue
-    tmp="$(mktemp "${TMPDIR:-/tmp}/workitem.XXXXXX")"
-    sed "1s|$(printf '%s' "$old" | sed -e 's/[][\\.*^$|]/\\&/g')|$(_wi_esc "$new")|" "$dst/$f" >"$tmp" && cat "$tmp" >"$dst/$f"
-    rm -f "$tmp"
-  done
-  printf '%s\n' "$dst"
+  alias="$(workitem_dir "$id")"
+  if [ -L "$alias" ]; then
+    [ "$(cd -P "$alias" 2>/dev/null && pwd)" = "$(cd -P "$dir" && pwd)" ] ||
+      echo "workitem: $alias already links elsewhere; workspace stays on $dir" >&2
+  elif [ -e "$alias" ]; then
+    echo "workitem: $alias already exists; workspace stays on $dir" >&2
+  else
+    mkdir -p "$(dirname "$alias")" && { ln -s "$dir" "$alias" || echo "workitem: could not link $alias" >&2; }
+  fi
+  return 0
+}
+
+# workitem_marker_ticket TEXT: ticket from the first line that starts with a marker word
+# (jt|task|bug, any case) + optional ":" + whitespace + a ticket key. Bare mentions never match.
+workitem_marker_ticket() {
+  local line key p="$TICKET_PREFIX" kre='[A-Za-z][A-Za-z0-9_]+-[0-9]+' ret=1 nc
+  [ -n "$p" ] && kre="$kre|${p}[0-9]+"
+  nc="$(shopt -p nocasematch)"
+  shopt -s nocasematch
+  while IFS= read -r line; do
+    line="${line%$'\r'}"
+    if [[ "$line" =~ ^[[:space:]]*(jt|task|bug):?[[:space:]]+($kre)($|[^A-Za-z0-9_-]) ]]; then
+      if key="$(workitem_find_ticket "${BASH_REMATCH[2]}")"; then
+        printf '%s\n' "$key"; ret=0; break
+      fi
+    fi
+  done <<EOT
+${1:-}
+EOT
+  eval "$nc"
+  return "$ret"
+}
+
+# workitem_untag DIR: clear the ticket from DIR's manifest (dated note) and drop its alias symlink if it points at DIR.
+workitem_untag() {
+  local dir="$1" m="$1/manifest.md" old alias tmp
+  old="$(workitem_manifest_get "$dir" ticket)"
+  [ -n "$old" ] || return 0
+  tmp="$(mktemp "${TMPDIR:-/tmp}/workitem.XXXXXX")"
+  grep -v '^ticket:' "$m" >"$tmp"; cat "$tmp" >"$m"; rm -f "$tmp"
+  workitem_manifest_append "$dir" "- note $(_wi_now): ticket removed (was $old)"
+  alias="$(workitem_dir "$old")"
+  if [ -L "$alias" ] && [ "$(workitem_realpath "$alias")" = "$(workitem_realpath "$dir")" ]; then rm -f "$alias"; fi
+  return 0
 }
 
 workitem_manifest_append() {
@@ -231,9 +271,40 @@ workitem_current() {
   return 1
 }
 
+# workitem_realpath PATH: physical absolute path of an existing dir (empty if none).
+workitem_realpath() { [ -d "${1:-}" ] && (cd -P "$1" 2>/dev/null && pwd) || true; }
+
+# workitem_auto_title: words for an auto-created slug folder, unique per workspace
+# (workspace name or "task", plus 6 digits of cksum of CMUX_WORKSPACE_ID).
+workitem_auto_title() {
+  local h
+  h="$(printf '%s' "${CMUX_WORKSPACE_ID:-}" | cksum | cut -d' ' -f1 | cut -c1-6)"
+  printf '%s %s\n' "${CMUX_WORKSPACE_NAME:-task}" "$h"
+}
+
+# workitem_lock BASE / workitem_unlock BASE: mkdir lock, spins <= 2s, steals a lock older than 10s.
+# Returns 1 if the lock could not be taken (caller should skip).
+workitem_lock() {
+  local l="$1.lock" i=0 m now
+  mkdir -p "$(dirname "$l")" 2>/dev/null
+  while ! mkdir "$l" 2>/dev/null; do
+    i=$((i + 1))
+    if [ "$i" -gt 20 ]; then
+      m="$(stat -c %Y "$l" 2>/dev/null || stat -f %m "$l" 2>/dev/null || echo 0)"
+      now="$(date +%s)"
+      if [ $((now - m)) -gt 10 ]; then rmdir "$l" 2>/dev/null; mkdir "$l" 2>/dev/null && return 0; fi
+      return 1
+    fi
+    sleep 0.1
+  done
+  return 0
+}
+workitem_unlock() { rmdir "$1.lock" 2>/dev/null || true; }
+
 workitem_bind() {
-  local sf
+  local sf tmp
   sf="$(_wi_state_file)" || return 0
   mkdir -p "$(dirname "$sf")"
-  printf '%s\n' "$1" >"$sf"
+  tmp="$sf.tmp.$$"
+  printf '%s\n' "$1" >"$tmp" && mv "$tmp" "$sf"
 }

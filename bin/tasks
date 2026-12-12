@@ -60,20 +60,32 @@ list_items() {
       for d in "$root"/*/; do
         [ -d "$d" ] || continue
         d="${d%/}"
+        [ -L "$d" ] && continue
         e="$(newest_mtime "$d")"
         printf '%s\t%s\t%s\t%s\n' "$e" "$kind" "$(basename "$d")" "$d"
       done
     done
   } | sort -rn | head -n 20 | while IFS="$(printf '\t')" read -r e kind id d; do
-    printf '%-24s %-5s %-40s %3s  %s\n' "$id" "$kind" "$(item_title "$d" | cut -c1-40)" \
+    t="$(workitem_manifest_get "$d" ticket)"
+    if [ -n "$t" ] && [ "$t" != "$id" ]; then id="$id [$t]"; fi
+    printf '%-34s %-5s %-40s %3s  %s\n' "$id" "$kind" "$(item_title "$d" | cut -c1-40)" \
       "$(session_count "$d")" "$(fmt_time "$e")"
   done
 }
 
 show_item() {
-  local id="$1" dir p
+  local id="$1" dir p d
   dir="$(workitem_dir "$id")"
-  [ -d "$dir" ] || die "no work item: $id"
+  if [ ! -d "$dir" ]; then
+    # Slug folder tagged with this ticket in its manifest (alias link missing).
+    dir=""
+    for d in "$WORKITEM_TASKS_ROOT"/*/; do
+      d="${d%/}"
+      if [ -d "$d" ] && [ ! -L "$d" ] && [ "$(workitem_manifest_get "$d" ticket)" = "$id" ]; then dir="$d"; break; fi
+    done
+    [ -n "$dir" ] || die "no work item: $id"
+  fi
+  if [ -L "$dir" ]; then dir="$(cd -P "$dir" && pwd)"; fi
   printf '%s\n' "$dir"
   p="$dir/progress.md"
   if [ -f "$p" ]; then

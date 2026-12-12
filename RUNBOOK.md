@@ -116,6 +116,9 @@ What it does:
 ### Checks
 
 - `jt TEST-1` in a cmux workspace: workspace renamed/coloured, folder created, path printed last; `tasks` lists it; `tasks TEST-1`.
+- Tagging is explicit only: a prompt line starting with `jt`, `task` or `bug` (any case, optional `:`) plus a ticket key tags the workspace. A bare mention (`see ABC-1`, `check bug ABC-1`) must not. `jt untag` clears it (the `clear-status jira` cmux call is unverified).
+- Late ticket: in a cmux workspace run `jt new demo`, then `jt TEST-1`: the card is renamed `TEST-1 demo`, the folder is unchanged
+  (same path printed), and `~/Documents/tasks/TEST-1` (or `bugs/TEST-1`) is a symlink to it; `tasks TEST-1` shows that folder.
 - `micro` edit a file, wait ~5 s: autosave happens; files appear in `~/.config/micro/backups` while editing, and undo history
   survives reopening (`saveundo`).
 - `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.pi/agent/AGENTS.md` each contain exactly one protocol block, with your prefix.
