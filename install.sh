@@ -43,6 +43,11 @@ if [ "$(uname -s)" != "Darwin" ] && [ "$DRY_RUN" != "1" ]; then
   die "this installer targets macOS; use --dry-run on other systems"
 fi
 
+# User-specific settings (prompted once, saved to $WORKENV_CONFIG; or export them).
+prompt_config REPO_DIR "Path of your main git repo" "~/code/myrepo"
+REPO_DIR="${REPO_DIR/#\~/$HOME}"; export REPO_DIR
+prompt_config TICKET_PREFIX "Jira ticket key prefix (bug-style keys get the red ladybug)" "ABC for ABC-1234" '^[A-Za-z][A-Za-z0-9]*$'
+
 in_list() {
   local needle="$1"; shift
   local x

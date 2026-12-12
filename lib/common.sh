@@ -122,3 +122,30 @@ link_file() {
 version_ge() {
   [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n1)" = "$2" ]
 }
+
+# User-specific settings are never hardcoded. prompt_config VAR QUESTION HINT [REGEX]
+# resolves VAR from the environment, then $WORKENV_CONFIG, then asks (saved for next run).
+# With --yes there is no one to ask: fail with the variable to export.
+: "${WORKENV_CONFIG:=$HOME/.config/workenv/config.env}"
+prompt_config() {
+  local var="$1" question="$2" hint="$3" regex="${4:-.+}" cur="${!1:-}" val
+  if [ -z "$cur" ] && [ -f "$WORKENV_CONFIG" ]; then
+    cur="$(. "$WORKENV_CONFIG" >/dev/null 2>&1; printf '%s' "${!var:-}")"
+  fi
+  if [ -z "$cur" ]; then
+    [ "$ASSUME_YES" = "1" ] && die "$var is not set; export $var=<value> or run without --yes to be prompted"
+    while :; do
+      read -r -p "$question (e.g. $hint): " val || die "no input for $var"
+      [[ "$val" =~ $regex ]] && break
+      warn "invalid value for $var"
+    done
+    cur="$val"
+    if is_dry; then
+      printf '[dry ] save %s to %s\n' "$var" "$WORKENV_CONFIG"
+    else
+      mkdir -p "$(dirname "$WORKENV_CONFIG")"
+      printf '%s=%q\n' "$var" "$cur" >>"$WORKENV_CONFIG"
+    fi
+  fi
+  export "$var=$cur"
+}

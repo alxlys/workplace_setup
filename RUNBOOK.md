@@ -9,6 +9,11 @@ configured machine changes nothing and creates no new backups.
 2. `./install.sh --yes` (add `--only cmux` to run one module).
 3. Run it a second time: expect only `[skip]` lines (and the PATH warning, if any).
 
+User settings (nothing machine- or employer-specific is hardcoded): on first run the installer prompts for
+`REPO_DIR` (main git repo path) and `TICKET_PREFIX` (Jira key prefix, letters/digits, e.g. `ABC` for `ABC-1234`; keys with
+this prefix are the "bug" keys). Answers are saved to `~/.config/workenv/config.env` (override with `WORKENV_CONFIG`).
+Export either variable to skip its prompt. With `--yes` and no value the run fails naming the variable to export.
+
 Modules live in `modules/NN-name.sh`. Backups: `~/.workenv-backups/<timestamp>/<original absolute path>`
 (created only when a file is actually changed, once per file per run).
 
