@@ -85,7 +85,7 @@ Test Zed's Java extension (jdtls) on one real worktree: go-to-definition, find r
 One cmux workspace = one ticket. Each ticket has a work-item folder (`~/Documents/tasks/<ID>/`, or
 `~/Documents/bugs/<ID>/` for keys starting with `TICKET_PREFIX`) with README.md, progress.md, notes.md, manifest.md and
 `artifacts/`, kept current by agents so a fresh agent can resume from it. Commands: `jt <ID> [title]` (tag the workspace,
-create/bind the folder; `jt new <words>` before a ticket exists), `tasks` (list), `tasks <ID>`, `tasks attach <ID>`.
+create/bind the folder; `jt new <words>` before a ticket exists; a workspace keeps its first folder for life, so on a bound workspace `jt <slug>`/`jt new` only rename the card), `tasks` (list), `tasks <ID>`, `tasks attach <ID>`.
 
 Toggles (environment variables):
 

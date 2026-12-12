@@ -5,6 +5,8 @@
 #   jt untag                      drop the ticket from this workspace (folder stays; card reverts to its title)
 # A ticket given to a workspace bound to a slug folder keeps that folder: it is tagged in manifest.md
 # and aliased as tasks/<ID> (or bugs/<ID>) -> the folder; only the sidebar card is renamed.
+# A workspace keeps its FIRST folder for life: once bound, jt <slug> [title] and jt new <words> never create
+# a folder or rebind; they only rename the card ("<ticket> <words>" if the folder is tagged, else the words).
 # Prints the work item folder on the last line.
 set -euo pipefail
 
@@ -19,7 +21,7 @@ BIN_DIR="$(cd -P "$(dirname "$_src")" && pwd)"
 . "$BIN_DIR/../lib/workitem.sh"
 
 usage() {
-  sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//' >&2
+  sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//' >&2
   exit "${1:-2}"
 }
 die() { echo "jt: $*" >&2; exit 1; }
@@ -67,6 +69,17 @@ jt_cmux() {
   return 0
 }
 
+# jt_keep WORDS: workspace already bound to $cur: keep that folder, rename the card only, print it, exit.
+jt_keep() {
+  local t
+  t="$(workitem_manifest_get "$cur" ticket)"
+  [ -z "$t" ] || set -- "$t $1"
+  echo "jt: workspace keeps $cur" >&2
+  jt_cmux rename "$1"
+  printf '%s\n' "$cur"
+  exit 0
+}
+
 [ $# -ge 1 ] || usage 2
 case "$1" in -h|--help) usage 0 ;; esac
 
@@ -83,10 +96,11 @@ if [ "$1" = new ]; then
   shift
   [ $# -ge 1 ] || die "usage: jt new <short words...>"
   title="$*"
-  id="$(workitem_slug "$title")"
-  # Never share a folder with another workspace: reuse only our own bound folder, else add -2, -3, ...
-  base_id="$id"; n=1
   cur="$(workitem_current 2>/dev/null || true)"
+  if [ -n "$cur" ] && [ -d "$cur" ]; then jt_keep "$title"; fi
+  id="$(workitem_slug "$title")"
+  # Never share a folder with another workspace: add -2, -3, ...
+  base_id="$id"; n=1
   while [ -e "$(workitem_dir "$id")" ] && [ "$(workitem_realpath "$(workitem_dir "$id")")" != "$(workitem_realpath "$cur")" ]; do
     n=$((n + 1)); id="$base_id-$n"
   done
@@ -95,6 +109,10 @@ else
   title="$*"
   if id="$(workitem_find_ticket "$arg")"; then :; else id="$arg"; fi
   case "$id" in */*|.*|"") die "invalid id: $id" ;; esac
+  if ! workitem_is_ticket "$id"; then
+    cur="$(workitem_current 2>/dev/null || true)"
+    if [ -n "$cur" ] && [ -d "$cur" ]; then jt_keep "$id${title:+ $title}"; fi
+  fi
 fi
 
 repo="$(git rev-parse --show-toplevel 2>/dev/null || true)"

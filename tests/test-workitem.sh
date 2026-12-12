@@ -146,4 +146,22 @@ check "11 folder and binding kept" '[ -d "$d11" ] && [ "$(head -n1 "$XDG_STATE_H
 check "11 card reset to title" 'grep -q "^rename-workspace untag demo$" "$CMUX_LOG"'
 check "11 alias gone (symlink only)" '[ "$SYM" = 0 ] || [ ! -e "$WORKITEM_BUGS_ROOT/ABC-300" ]'
 check "11 real dir alias not removed" 'mkdir -p "$WORKITEM_BUGS_ROOT/ABC-301" && "$JT" ABC-301 >/dev/null 2>&1; "$JT" untag >/dev/null 2>&1; [ -d "$WORKITEM_BUGS_ROOT/ABC-301" ]'
+# 12. bound workspace never gets a new folder or rebind from jt <slug> / jt new
+newws 12
+d12="$("$JT" new first topic | tail -n1)"
+n12="$(ls "$WORKITEM_TASKS_ROOT" | wc -l | tr -d " ")"
+: >"$CMUX_LOG"
+o12="$("$JT" new other words 2>/dev/null | tail -n1)"
+check "12 new keeps folder, no rebind" '[ "$o12" = "$d12" ] && [ "$(head -n1 "$XDG_STATE_HOME/workenv/workspaces/ws-12")" = "$d12" ]'
+check "12 new made no folder" '[ "$(ls "$WORKITEM_TASKS_ROOT" | wc -l | tr -d " ")" = "$n12" ]'
+check "12 new renames card, no status" 'grep -q "^rename-workspace other words$" "$CMUX_LOG" && ! grep -q set-status "$CMUX_LOG"'
+check "12 new notes folder on stderr" '"$JT" new more words 2>&1 >/dev/null | grep -q "keeps $d12"'
+: >"$CMUX_LOG"
+o12="$("$JT" my-slug Some title 2>/dev/null | tail -n1)"
+check "12 slug keeps folder, no rebind" '[ "$o12" = "$d12" ] && [ "$(head -n1 "$XDG_STATE_HOME/workenv/workspaces/ws-12")" = "$d12" ] && [ "$(ls "$WORKITEM_TASKS_ROOT" | wc -l | tr -d " ")" = "$n12" ]'
+check "12 slug card renamed" 'grep -q "^rename-workspace my-slug Some title$" "$CMUX_LOG" && ! grep -q set-status "$CMUX_LOG"'
+"$JT" ABC-400 >/dev/null 2>&1; : >"$CMUX_LOG"
+"$JT" new newer words >/dev/null 2>&1
+check "12 tagged folder: card gets ticket" 'grep -q "^rename-workspace ABC-400 newer words$" "$CMUX_LOG" && grep -q "^ticket: ABC-400$" "$d12/manifest.md" && ! grep -q set-status "$CMUX_LOG"'
+
 [ "$fails" = 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }
