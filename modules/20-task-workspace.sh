@@ -20,6 +20,7 @@ ROOT="${WORKENV_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 prompt_config REPO_DIR "Path of your main git repo" "~/code/myrepo"
 REPO_DIR="${REPO_DIR/#\~/$HOME}"; export REPO_DIR
 prompt_config TICKET_PREFIX "Jira ticket key prefix (bug-style keys get the red ladybug)" "ABC for ABC-1234" '^[A-Za-z][A-Za-z0-9]*$'
+TICKET_PREFIX="$(printf '%s' "$TICKET_PREFIX" | tr '[:lower:]' '[:upper:]')"; export TICKET_PREFIX
 
 # json_merge_file PATH JQ_FILTER [jq args...]: merge into PATH (or create it), write only if changed.
 # The filter receives the existing document (or {}) as input.
@@ -39,8 +40,12 @@ json_merge_file() {
 }
 
 # ---------------------------------------------------------------- 1. packages
-brew_install jq
-if [ "$WORKENV_SKIP_MICRO" != "1" ]; then brew_install micro; fi
+if have brew || is_dry; then
+  brew_install jq
+  if [ "$WORKENV_SKIP_MICRO" != "1" ]; then brew_install micro; fi
+else
+  warn "brew not found; skipping installs of jq and micro (install Homebrew, then re-run)"
+fi
 
 # ---------------------------------------------------------------- 2. micro settings
 if [ "$WORKENV_SKIP_MICRO" != "1" ]; then

@@ -63,13 +63,13 @@ workitem_find_ticket() {
   [ -n "$p" ] && pat="$pat|${p}[0-9]+"
   pat="(^|[^A-Za-z0-9])($pat)"
   while IFS= read -r tok; do
-    tok="${tok#[!A-Za-z0-9]}"
+    tok="$(printf '%s' "${tok#[!A-Za-z0-9]}" | tr '[:lower:]' '[:upper:]')"
     case "$tok" in *-*) ;; *) tok="${p}-${tok#"$p"}" ;; esac
     if workitem_is_ticket "$tok"; then
       printf '%s\n' "$tok"
       return 0
     fi
-  done < <(printf '%s\n' "$text" | grep -oE "$pat" || true)
+  done < <(printf '%s\n' "$text" | grep -oEi "$pat" || true)
   return 1
 }
 
@@ -150,7 +150,7 @@ workitem_ensure() {
 }
 
 workitem_rename() {
-  local old="$1" new="$2" src dst tmp
+  local old="$1" new="$2" src dst tmp f
   src="$WORKITEM_TASKS_ROOT/$old"
   dst="$(workitem_dir "$new")"
   if [ ! -d "$src" ]; then
@@ -174,6 +174,12 @@ workitem_rename() {
     sed "s|^notes:.*|notes: $(_wi_esc "$dst")/notes.md|" "$dst/manifest.md" >"$tmp" && cat "$tmp" >"$dst/manifest.md"
     rm -f "$tmp"
   fi
+  for f in README.md progress.md notes.md; do
+    [ -f "$dst/$f" ] || continue
+    tmp="$(mktemp "${TMPDIR:-/tmp}/workitem.XXXXXX")"
+    sed "1s|$(printf '%s' "$old" | sed -e 's/[][\\.*^$|]/\\&/g')|$(_wi_esc "$new")|" "$dst/$f" >"$tmp" && cat "$tmp" >"$dst/$f"
+    rm -f "$tmp"
+  done
   printf '%s\n' "$dst"
 }
 
