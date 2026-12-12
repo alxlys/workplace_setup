@@ -149,3 +149,28 @@ prompt_config() {
   fi
   export "$var=$cur"
 }
+
+# managed_block PATH ID: block body on stdin. Maintains a marker-delimited block in PATH:
+#   # >>> workplace_setup: ID >>>  ...  # <<< workplace_setup: ID <<<
+# An existing block is replaced in place; otherwise it is appended at the end of the file.
+# Content outside the markers is untouched. No-op if the result is identical.
+managed_block() {
+  local path="$1" id="$2" body begin end cur=""
+  begin="# >>> workplace_setup: $id >>>"
+  end="# <<< workplace_setup: $id <<<"
+  body="$(cat)"
+  [ -f "$path" ] && cur="$(cat "$path"; printf x)" && cur="${cur%x}"
+  {
+    if printf '%s' "$cur" | grep -qxF "$begin"; then
+      printf '%s' "$cur" | awk -v b="$begin" -v e="$end" -v body="$body" '
+        $0 == b { print b; print body; print e; skipping = 1; next }
+        skipping && $0 == e { skipping = 0; next }
+        !skipping { print }'
+    else
+      printf '%s' "$cur"
+      if [ -n "$cur" ] && [ "${cur%$'\n'}" = "$cur" ]; then printf '\n'; fi
+      if [ -n "$cur" ]; then printf '\n'; fi
+      printf '%s\n%s\n%s\n' "$begin" "$body" "$end"
+    fi
+  } | write_file_if_changed "$path"
+}

@@ -141,3 +141,70 @@ What it does:
 - Remove the block between the `workenv:work-item-protocol` markers in the three agent files; remove the "Task workspace"
   entry from `cmux.json` (`cmux reload-config`); remove hook entries via the backups of the Claude/Codex hook configs.
 - Packages (only if wanted): `brew uninstall micro jq`.
+
+## Section 4: shell history (`modules/40-shell-history.sh`)
+
+Installs `zsh-autosuggestions` and `atuin` (skipped if present), and keeps one managed block in `~/.zshrc`, delimited by
+`# >>> workplace_setup: shell-history >>>` / `# <<< workplace_setup: shell-history <<<`. A re-run replaces the block in place; text
+outside it is never touched. The block is appended at the end of the file on first install, so the section 3 (`30-`) "pi" block
+precedes autosuggestions. The block sets `ZSH_AUTOSUGGEST_STRATEGY=(history completion)`, sources autosuggestions from the brew
+prefix, then runs `atuin init zsh --disable-up-arrow`.
+Existing history is imported once with `atuin import auto`; success writes `~/.local/state/workenv/atuin-imported` (a failed
+import warns and is retried next run; `WORKENV_SKIP_ATUIN_IMPORT=1` disables it). Atuin sync is left off: no `atuin register/login`,
+and no Atuin config file is written.
+
+### Checks on the Mac
+
+- Open a new zsh: typing the start of an earlier command shows a grey inline suggestion; Right arrow accepts it.
+- Ctrl-R opens the Atuin fuzzy search UI, with your old history in it.
+- Up arrow recalls the previous command like plain zsh history (not the Atuin UI).
+- `atuin status` reports not logged in / no sync; `~/.config/atuin/config.toml` has no `sync_address` or `auto_sync = true`.
+- `grep -c 'workplace_setup: shell-history >>>' ~/.zshrc` prints `1`, also after `./install.sh --yes --only shell-history` a second time
+  (all `[skip]`, no new backup, import skipped).
+
+### Rollback
+
+- Delete the block between the `shell-history` markers in `~/.zshrc` (or restore from `~/.workenv-backups/<timestamp>/`); `rm ~/.local/state/workenv/atuin-imported`.
+- Packages (only if wanted): `brew uninstall atuin zsh-autosuggestions`.
+
+## Section 3: shell agent, pi + LM Studio (`modules/30-shell-agent.sh`)
+
+Adds a marked block (`# workenv:shell-agent v1 BEGIN/END`, source `templates/shell-agent/agent.zsh`) to `~/.zshrc` and an
+`lmstudio` provider to `~/.pi/agent/models.json`. Terminal context only goes to the local LM Studio server.
+
+- Prompts once for `PI_MODEL_ID` (the id from `lms ls`; saved to `~/.config/workenv/config.env`; export it to skip the prompt). It is baked into the block as the default `AGENT_MODEL`.
+- `models.json` is merged with jq (backed up first): only `providers.lmstudio` (`baseUrl` `http://127.0.0.1:1234/v1`, override `WORKENV_LMSTUDIO_URL`; `api` `openai-completions`; `apiKey` `lm-studio`) is set and the model id added if missing. Other providers/models are untouched. Invalid JSON is left alone with a warning.
+- The `~/.zshrc` block is replaced in place on re-run. First install inserts it ABOVE a `source ...zsh-autosuggestions...` line if one exists, else appends. **Section 4 (autosuggestions) must add its source line AFTER this block** (the widget wrapper must exist before autosuggestions wraps `accept-line`).
+- `WORKENV_INSTALL_GLOW=1` installs glow; if glow is on PATH answers are piped through `glow -`, else printed plain. pi itself is not installed by the module (warns; `npm install -g @earendil-works/pi-coding-agent`).
+- Commands: `/agent <prompt>` (one-shot answer in the terminal, normal pi session so `pi -c` reopens it), `/agent` (pi UI), `/fix [prompt]` (suggestion placed on the prompt with `print -z`, never run), `ask <q>` (no terminal context).
+  Context = last command, exit code (preexec/precmd hooks), last `AGENT_LINES` (default 80) pane lines via `cmux capture-pane --scrollback --lines N`; skipped silently outside cmux.
+- One-shot mode is read-only (`--tools read,grep,find,ls`). `AGENT_TOOLS=read,bash,edit,write` enables more; pi does not ask before running bash.
+- Dispatch: `/agent` and `/fix` are handled by a ZLE `accept-line` wrapper that rewrites the buffer to `_pi_agent '<rest>'` / `_pi_fix '<rest>'` (rest single-quoted). Reason: zsh does not reliably resolve function names containing `/`. History therefore records the `_pi_agent '...'` form.
+- Open: bare `/agent` with terminal context preloaded. Opt-in via `AGENT_UI_CONTEXT=1` (passes the context as pi's initial message; pi may answer it immediately). Not the default until confirmed.
+
+### Checks
+
+- `source ~/.zshrc`; `grep -c 'workenv:shell-agent v1 BEGIN' ~/.zshrc` is 1; `python3 -m json.tool ~/.pi/agent/models.json` is valid and has `providers.lmstudio`.
+- `cmux capture-pane --scrollback --lines 20` by hand: prints the last 20 lines of the pane.
+- LM Studio server running with the model loaded; `/agent hi` prints an answer; `pi -c` reopens it in the full UI.
+- `ls /nonexistent` then `/fix`: a corrected command appears on the prompt, not executed. `/fix list files by size` also works. `/agent what failed?` after a failure mentions the exit code.
+- `/agent` alone opens pi. `/agent it's a "test"?` (quotes, `?`) does not produce a zsh parse error.
+- `AGENT_TOOLS=read,bash,edit,write /agent ...` allows bash; default run must refuse to write. `AGENT_LINES=10` shrinks the context. Outside cmux (or with cmux off PATH) `/agent hi` still works.
+- Re-run `./install.sh --yes --only shell-agent`: all `[skip]`, no new backup directory.
+
+### Still to confirm on the Mac
+
+- pi flags: `-p`, `-c`, `--provider`, `--model` (some builds want `--model lmstudio/<id>`), `--tools`; that `-p` writes a resumable session (not ephemeral).
+- `models.json` schema (`providers.<name>.baseUrl/api/apiKey/models[].id`, `api: "openai-completions"`) as accepted by the installed pi.
+- Exact output of `cmux capture-pane --scrollback --lines N` (flags, and whether it includes the current `/agent` line).
+- zsh details not run here (no zsh on the dev box): `${(qq)}` rewrite, `print -z` from inside an accept-line-run function, `precmd` exit-code capture alongside your other precmd hooks.
+- `AGENT_UI_CONTEXT=1` behaviour (initial message auto-submits?).
+
+### Rollback
+
+- Restore `~/.zshrc` and `~/.pi/agent/models.json` from `~/.workenv-backups/<timestamp>/<original path>`, or delete the block between the `workenv:shell-agent` markers and the `lmstudio` provider entry. Remove `PI_MODEL_ID` from `~/.config/workenv/config.env` if wanted.
+
+Section 3 addenda:
+- Known limitation: a user-defined `precmd()` function runs before `precmd_functions`; if it changes `$?`, the exit code sent as context can be wrong. Prefer `add-zsh-hook precmd` for your own hooks.
+- Only a top-level (unindented) `source`/`.` autosuggestions line counts as the insertion point; an indented one (inside an `if`) is ignored and the block is appended instead, so move that line below the block by hand.
+- Also to confirm on the Mac: model ids containing `:` or `/` in `--model`, and prompts starting with `-` or `@` (not guarded with `--`).
