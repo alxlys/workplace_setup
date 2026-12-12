@@ -17,12 +17,12 @@ Homebrew is a prerequisite and is never installed by this repo (it needs sudo): 
 
 Required settings (nothing machine- or employer-specific is hardcoded): on first run the installer prompts for
 `REPO_DIR` (main git repo path), `TICKET_PREFIX` (Jira key prefix, letters/digits, e.g. `ABC` for `ABC-1234`; keys with
-this prefix are the "bug" keys) and, in module 30, `PI_MODEL_ID` (LM Studio model id from `lms ls`). Answers are saved to
+this prefix are the "bug" keys). Answers are saved to
 `~/.config/workenv/config.env` (override with `WORKENV_CONFIG`). Export a variable to skip its prompt. With `--yes` and no
-value (exported or saved) the run fails naming the variable to export:
+value (exported or saved) the run fails naming the variable to export. `PI_MODEL_ID` (module 30) is optional and never prompts or fails (see section 3):
 
 ```sh
-export REPO_DIR=<path-to-main-repo> TICKET_PREFIX=<PREFIX> PI_MODEL_ID=<lms-model-id>
+export REPO_DIR=<path-to-main-repo> TICKET_PREFIX=<PREFIX>    # optionally also PI_MODEL_ID=<lms-model-id>
 ./install.sh --yes
 ```
 
@@ -36,7 +36,9 @@ Modules live in `modules/NN-name.sh`. Backups: `~/.workenv-backups/<timestamp>/<
 
 | Variable | Used by | Meaning |
 |---|---|---|
-| `REPO_DIR`, `TICKET_PREFIX`, `PI_MODEL_ID` | install.sh, 20, 30 | required settings above |
+| `REPO_DIR`, `TICKET_PREFIX` | install.sh, 20 | required settings above |
+| `PI_MODEL_ID` | 30 | optional LM Studio model id; if unset: config.env, loaded model, auto-pick (section 3) |
+| `WORKENV_LMS_AUTOLOAD` | 30 | `0` = do not `lms load` an auto-picked model (default `1`) |
 | `WORKENV_CONFIG` | all | config file (default `~/.config/workenv/config.env`) |
 | `WORKENV_BACKUP_ROOT` | all | backup root (default `~/.workenv-backups`) |
 | `WORKENV_ROOT` | modules | repo root; set by `install.sh` |
@@ -196,7 +198,7 @@ What it does:
 Adds a marked block (`# workenv:shell-agent v1 BEGIN/END`, source `templates/shell-agent/agent.zsh`) to `~/.zshrc` and an
 `lmstudio` provider to `~/.pi/agent/models.json`. Terminal context only goes to the local LM Studio server.
 
-- Prompts once for `PI_MODEL_ID` (the id from `lms ls`; saved to `~/.config/workenv/config.env`; export it to skip the prompt). It is baked into the block as the default `AGENT_MODEL`.
+- `PI_MODEL_ID` is optional and never prompts or fails. Resolution order: (a) exported; (b) saved in `~/.config/workenv/config.env`; (c) the LLM loaded in LM Studio (`GET <base>/api/v0/models`, base = `WORKENV_LMSTUDIO_URL` minus `/v1`, curl 3s timeout; fallback `lms ps --json`; several loaded: prefer `tool_use`); (d) else the best downloaded LLM (embeddings excluded; ranked: `tool_use`, id matching `coder|instruct`, then sorted), loaded with `lms load <id>` unless `WORKENV_LMS_AUTOLOAD=0` (a failed load only warns). Sources (c)/(d) are saved to `config.env` so re-runs are stable. The result is logged as `PI_MODEL_ID=<id> (source: exported|config|loaded|auto-picked)`. In `--dry-run` nothing is loaded or saved. If nothing is found the module warns and skips the model entry in `models.json` (the provider and zsh block are still installed); load a model and re-run `./install.sh --yes --only shell-agent`, or export `PI_MODEL_ID`. The id is baked into the block as the default `AGENT_MODEL`; when it is empty the block falls back at runtime to the first model of the `lmstudio` provider in `models.json` (needs jq), else pi's own default.
 - `models.json` is merged with jq (backed up first): only `providers.lmstudio` (`baseUrl` `http://127.0.0.1:1234/v1`, override `WORKENV_LMSTUDIO_URL`; `api` `openai-completions`; `apiKey` `lm-studio`) is set and the model id added if missing. Other providers/models are untouched. Invalid JSON is left alone with a warning.
 - The `~/.zshrc` block is replaced in place on re-run. First install inserts it ABOVE a `source ...zsh-autosuggestions...` line if one exists (and also above module 40's `# >>> workplace_setup: shell-history >>>` marker if present), else appends. **Section 4 (autosuggestions) must add its source line AFTER this block** (the widget wrapper must exist before autosuggestions wraps `accept-line`).
 - `WORKENV_INSTALL_GLOW=1` installs glow; if glow is on PATH answers are piped through `glow -`, else printed plain. pi itself is not installed by the module (warns; `npm install -g @earendil-works/pi-coding-agent`).

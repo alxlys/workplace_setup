@@ -15,8 +15,9 @@ Human, before handing over:
 2. Clone this repo to a permanent location (not `/tmp`) and `cd` into it.
 3. Start the agent in that directory with a prompt such as:
    ```text
-   Install this workstation setup. Follow AGENTS.md exactly. Use REPO_DIR=<path>, TICKET_PREFIX=<PREFIX>,
-   PI_MODEL_ID=<lms-model-id>. Ask me if anything is missing; do not use sudo.
+   Install this workstation setup. Follow AGENTS.md exactly. Use REPO_DIR=<path>, TICKET_PREFIX=<PREFIX>.
+   Pick the LM Studio model yourself (or use PI_MODEL_ID=<lms-model-id> if I give one). Ask me if anything
+   else is missing; do not use sudo.
    ```
    Codex must be started with a sandbox/approval mode that allows network access and writes outside the repo
    (brew installs, `~/.local/bin`, `~/.zshrc`, `~/.claude`, `~/.codex`, `~/.pi`, `~/.config`, `~/.workenv-backups`),
@@ -26,7 +27,8 @@ Human, before handing over:
 ## Manual install
 
 ```sh
-export REPO_DIR=<path-to-main-repo> TICKET_PREFIX=<PREFIX> PI_MODEL_ID=<lms-model-id>   # required for --yes
+export REPO_DIR=<path-to-main-repo> TICKET_PREFIX=<PREFIX>   # required for --yes
+export PI_MODEL_ID=<lms-model-id>                            # optional; default: the model loaded in LM Studio
 ./install.sh --dry-run --yes    # show what would happen
 ./install.sh --yes              # run all modules
 ./install.sh --only cmux        # one module (name without the NN- prefix)
@@ -45,7 +47,8 @@ before any change. See `RUNBOOK.md` for checks, toggles and rollback.
 | 3 | `modules/30-shell-agent.sh` (`shell-agent`) | pi `lmstudio` provider, `~/.zshrc` block with `/agent`, `/fix`, `ask` (local LM Studio) |
 | 4 | `modules/40-shell-history.sh` (`shell-history`) | zsh-autosuggestions, Atuin, `~/.zshrc` block (after section 3's) |
 
-Required for `--yes` (exported, or saved in `~/.config/workenv/config.env`): `REPO_DIR`, `TICKET_PREFIX`, `PI_MODEL_ID`.
+Required for `--yes` (exported, or saved in `~/.config/workenv/config.env`): `REPO_DIR`, `TICKET_PREFIX`.
+Optional: `PI_MODEL_ID`. If unset, module 30 uses the saved value, else the LLM loaded in LM Studio, else picks a downloaded one and loads it (`WORKENV_LMS_AUTOLOAD=0` to skip loading); with no LM Studio it only warns.
 Prerequisites not installed here: Homebrew (`install.sh` stops if missing), Xcode CLT, git, node/npm, pi, claude, codex, LM Studio.
 Keep the clone at a stable path: hooks, `~/.local/bin` symlinks and the pi extension point into it.
 

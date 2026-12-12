@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Section 3: shell agent (pi + LM Studio): /agent, /fix, ask() in ~/.zshrc; LM Studio provider in ~/.pi/agent/models.json.
 # Environment toggles (all optional):
-#   PI_MODEL_ID=<id>                LM Studio model id (see `lms ls`); prompted once and saved otherwise
+#   PI_MODEL_ID=<id>                LM Studio model id (see `lms ls`). Optional: else config.env, else the model
+#                                   loaded in LM Studio, else the best downloaded LLM (loaded via `lms load`)
+#   WORKENV_LMS_AUTOLOAD=0          do not `lms load` an auto-picked model
 #   WORKENV_LMSTUDIO_URL=...        base URL (default http://127.0.0.1:1234/v1)
 #   WORKENV_INSTALL_GLOW=1          brew install glow (answers rendered as markdown; else plain output)
 #   WORKENV_ZSHRC=...               file to edit instead of ~/.zshrc
@@ -15,8 +17,6 @@ ROOT="${WORKENV_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 : "${WORKENV_INSTALL_GLOW:=0}"
 : "${WORKENV_ZSHRC:=$HOME/.zshrc}"
 
-prompt_config PI_MODEL_ID "LM Studio model id for pi (run: lms ls)" "qwen/qwen3-coder-30b" '^[A-Za-z0-9._:/@+-]+$'
-
 # ---------------------------------------------------------------- 1. packages
 if have brew || is_dry; then
   brew_install jq
@@ -27,14 +27,19 @@ fi
 if have glow; then info "glow found: answers will be rendered with glow"; else skip "glow not installed (plain output; WORKENV_INSTALL_GLOW=1 to install)"; fi
 have pi || warn "pi not on PATH; install it (npm install -g @earendil-works/pi-coding-agent) before using /agent"
 
+# ---------------------------------------------------------------- 1b. model id (optional)
+# Resolved after the jq install: exported, config.env, loaded in LM Studio, else auto-picked. May end up empty.
+resolve_model_id
+
 # ---------------------------------------------------------------- 2. pi -> LM Studio provider
-# Existing providers/models are kept; only the lmstudio provider keys below are set, and the model id is added if absent.
+# Existing providers/models are kept; only the lmstudio provider keys below are set, and the model id is added if absent
+# (and not at all when no model was found).
 # shellcheck disable=SC2016
 MODELS_FILTER='
   .providers = (.providers // {})
   | .providers.lmstudio = ((.providers.lmstudio // {}) + {baseUrl: $url, api: "openai-completions", apiKey: "lm-studio"})
   | .providers.lmstudio.models = ((.providers.lmstudio.models // [])
-      | if any(.[]; .id == $m) then . else . + [{id: $m}] end)'
+      | if $m == "" or any(.[]; .id == $m) then . else . + [{id: $m}] end)'
 json_merge_file "$HOME/.pi/agent/models.json" "$MODELS_FILTER" --arg url "$WORKENV_LMSTUDIO_URL" --arg m "$PI_MODEL_ID" \
   || warn "pi models.json not updated"
 

@@ -43,9 +43,21 @@ _pi_context() {
   fi
 }
 
+# --- model flags: AGENT_MODEL (baked at install, may be empty), else the first model of the provider in
+# ~/.pi/agent/models.json (needs jq), else no --model flag (pi uses its own default). One argument per line.
+_pi_model_args() {
+  local m=${AGENT_MODEL:-} f=$HOME/.pi/agent/models.json
+  if [[ -z $m && -r $f ]] && (( $+commands[jq] )); then
+    m=$(jq -r --arg p "$AGENT_PROVIDER" '.providers[$p].models[0].id // empty' "$f" 2>/dev/null)
+  fi
+  [[ -n $m ]] && print -r -- --model$'\n'"$m"
+  return 0
+}
+
 # --- run pi once (print mode; creates a normal session, so `pi -c` reopens it in the full UI)
 _pi_run() {
-  pi -p --provider "$AGENT_PROVIDER" --model "$AGENT_MODEL" --tools "${AGENT_TOOLS:-read,grep,find,ls}" "$1"
+  local -a m; m=(${(f)"$(_pi_model_args)"})
+  pi -p --provider "$AGENT_PROVIDER" $m --tools "${AGENT_TOOLS:-read,grep,find,ls}" "$1"
 }
 _pi_show() {
   if (( $+commands[glow] )) && [[ -t 1 ]]; then glow -; else cat; fi
@@ -54,12 +66,13 @@ _pi_show() {
 # /agent <prompt>: one-shot answer in the terminal.  /agent: normal pi UI.
 _pi_agent() {
   local msg
+  local -a m; m=(${(f)"$(_pi_model_args)"})
   if (( $# == 0 )); then
     if [[ ${AGENT_UI_CONTEXT:-0} == 1 ]]; then
       msg="$(_pi_context)"$'\n\n'"This is context only. Do not act yet; wait for my question."
-      pi --provider "$AGENT_PROVIDER" --model "$AGENT_MODEL" "$msg"
+      pi --provider "$AGENT_PROVIDER" $m "$msg"
     else
-      pi --provider "$AGENT_PROVIDER" --model "$AGENT_MODEL"
+      pi --provider "$AGENT_PROVIDER" $m
     fi
     return
   fi

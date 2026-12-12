@@ -109,9 +109,11 @@ for c in pi claude codex; do need_cmd "$c" warn; done
 
 # ---------------------------------------------------------------- config.env
 if [ -f "$CONFIG" ]; then
-  for v in REPO_DIR TICKET_PREFIX PI_MODEL_ID; do
+  for v in REPO_DIR TICKET_PREFIX; do
     if grep -Eq "^${v}=." "$CONFIG"; then pass "config.env has $v"; else warn "config.env lacks $v ($CONFIG; fine if it was exported during install)"; fi
   done
+  if grep -Eq "^PI_MODEL_ID=." "$CONFIG"; then pass "config.env has PI_MODEL_ID (optional)"
+  else warn "config.env lacks PI_MODEL_ID (optional; see models.json below)"; fi
   rd="$( (. "$CONFIG" >/dev/null 2>&1; printf '%s' "${REPO_DIR:-}") 2>/dev/null )"
   rd="${rd/#\~/$HOME}"
   if [ -n "$rd" ] && git -C "$rd" rev-parse --git-dir >/dev/null 2>&1; then pass "REPO_DIR is a git repo"
@@ -166,6 +168,9 @@ if want shell-agent; then
   if valid_json "$MJ" && have jq; then
     if jq -e '.providers.lmstudio.baseUrl' "$MJ" >/dev/null 2>&1; then pass "models.json has lmstudio provider"
     else fail "models.json lacks providers.lmstudio"; fi
+    CFG_MODEL="$(jq -r '.providers.lmstudio.models[0].id // empty' "$MJ" 2>/dev/null || true)"
+    if [ -n "$CFG_MODEL" ]; then pass "models.json model: $CFG_MODEL"
+    else warn "PI_MODEL_ID not configured: no model in models.json (load a model in LM Studio, then ./install.sh --yes --only shell-agent)"; fi
   fi
   if [ -f "$ZSHRC" ]; then
     nb="$(grep -cE '^# workenv:shell-agent v[^ ]* BEGIN' "$ZSHRC" || true)"
@@ -215,6 +220,13 @@ if [ "$LIVE" = "1" ]; then
   url="${url:-${WORKENV_LMSTUDIO_URL:-http://127.0.0.1:1234/v1}}"
   if have curl && curl -fsS --max-time 3 "${url%/}/models" >/dev/null 2>&1; then pass "LM Studio reachable at $url"
   else warn "LM Studio not reachable at $url"; fi
+  if [ -n "${CFG_MODEL:-}" ] && have curl && have jq; then
+    base="${url%/}"; base="${base%/v1}"
+    if curl -fsS --max-time 3 "$base/api/v0/models" 2>/dev/null \
+        | jq -e --arg m "$CFG_MODEL" '(.data // []) | any(.id == $m and .state == "loaded")' >/dev/null 2>&1; then
+      pass "model $CFG_MODEL is loaded in LM Studio"
+    else warn "model $CFG_MODEL is not loaded in LM Studio (lms load $CFG_MODEL)"; fi
+  fi
   if have cmux; then
     if tmo 10 cmux hooks status >/dev/null 2>&1; then pass "cmux hooks status ok"; else warn "cmux hooks status failed or unsupported"; fi
   else warn "cmux missing; skipping hooks status"; fi

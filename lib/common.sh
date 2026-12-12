@@ -129,9 +129,7 @@ version_ge() {
 : "${WORKENV_CONFIG:=$HOME/.config/workenv/config.env}"
 prompt_config() {
   local var="$1" question="$2" hint="$3" regex="${4:-.+}" cur="${!1:-}" val
-  if [ -z "$cur" ] && [ -f "$WORKENV_CONFIG" ]; then
-    cur="$(. "$WORKENV_CONFIG" >/dev/null 2>&1; printf '%s' "${!var:-}")"
-  fi
+  if [ -z "$cur" ]; then cur="$(config_value "$var")"; fi
   if [ -z "$cur" ]; then
     [ "$ASSUME_YES" = "1" ] && die "$var is not set; export $var=<value> or run without --yes to be prompted"
     while :; do
@@ -140,14 +138,119 @@ prompt_config() {
       warn "invalid value for $var"
     done
     cur="$val"
-    if is_dry; then
-      printf '[dry ] save %s to %s\n' "$var" "$WORKENV_CONFIG"
-    else
-      mkdir -p "$(dirname "$WORKENV_CONFIG")"
-      printf '%s=%q\n' "$var" "$cur" >>"$WORKENV_CONFIG"
-    fi
+    save_config "$var" "$cur"
   fi
   export "$var=$cur"
+}
+
+# config_value VAR: value saved in $WORKENV_CONFIG (empty if none).
+config_value() {
+  [ -f "$WORKENV_CONFIG" ] || return 0
+  ( . "$WORKENV_CONFIG" >/dev/null 2>&1; printf '%s' "${!1:-}" )
+}
+
+# save_config VAR VALUE: append VAR=VALUE to $WORKENV_CONFIG (dry-run: only print).
+save_config() {
+  if is_dry; then
+    printf '[dry ] save %s to %s\n' "$1" "$WORKENV_CONFIG"
+    return 0
+  fi
+  mkdir -p "$(dirname "$WORKENV_CONFIG")"
+  printf '%s=%q\n' "$1" "$2" >>"$WORKENV_CONFIG"
+}
+
+# ---------------------------------------------------------------- LM Studio model selection
+# lmstudio_api_base: WORKENV_LMSTUDIO_URL without the trailing /v1 (default http://127.0.0.1:1234).
+lmstudio_api_base() {
+  local u="${WORKENV_LMSTUDIO_URL:-http://127.0.0.1:1234/v1}"
+  u="${u%/}"; u="${u%/v1}"
+  printf '%s' "$u"
+}
+
+# lmstudio_models_json: GET <base>/api/v0/models (JSON on stdout; empty + nonzero if unreachable).
+lmstudio_models_json() {
+  have curl || return 1
+  curl -fsS --max-time 3 "$(lmstudio_api_base)/api/v0/models" 2>/dev/null
+}
+
+# pick_model [loaded|downloaded|any]: models JSON on stdin; prints one model id (nothing if none).
+# Accepts the REST shape ({"data":[...]}) or a bare array (lms --json). Entries need id (or
+# identifier/modelKey); type "embed*" is excluded; state "loaded" marks loaded models.
+#   loaded      only loaded models
+#   downloaded  every non-embedding model, state ignored
+#   any         loaded models if there are any, else downloaded (default)
+# Ranking: tool_use capability, then id matching coder|instruct, then id order.
+pick_model() {
+  local mode="${1:-any}"
+  have jq || return 0
+  # shellcheck disable=SC2016
+  jq -r --arg mode "$mode" '
+    (if type == "object" then (.data // .models // []) else . end)
+    | (if type == "array" then . else [] end)
+    | map(select(type == "object")
+        | {id: (.id // .identifier // .modelKey // ""),
+           type: ((.type // "llm") | tostring),
+           loaded: ((.state // "") == "loaded"),
+           tool: ((((.capabilities // []) | if type == "array" then index("tool_use") != null else false end)
+                   or (.trainedForToolUse == true)))}
+        | select(.id != "" and (.type | test("embed"; "i") | not)))
+    | . as $all
+    | ($all | map(select(.loaded))) as $loaded
+    | (if $mode == "loaded" then $loaded
+       elif $mode == "downloaded" then $all
+       elif ($loaded | length) > 0 then $loaded
+       else $all end)
+    | sort_by([(if .tool then 0 else 1 end), (if (.id | test("coder|instruct"; "i")) then 0 else 1 end), .id])
+    | (.[0].id // empty)' 2>/dev/null || true
+}
+
+# resolve_model_id: sets and exports PI_MODEL_ID (possibly empty) and PI_MODEL_SOURCE
+# (exported|config|loaded|auto-picked|none). Order: exported, config.env, loaded in LM Studio,
+# auto-pick from downloaded LLMs (then `lms load` unless WORKENV_LMS_AUTOLOAD=0). Never dies.
+resolve_model_id() {
+  local id="${PI_MODEL_ID:-}" src="" json="" psj="" lsj=""
+  if [ -n "$id" ]; then
+    src=exported
+  else
+    id="$(config_value PI_MODEL_ID)"
+    [ -z "$id" ] || src=config
+  fi
+  if [ -z "$id" ]; then
+    json="$(lmstudio_models_json || true)"
+    if [ -n "$json" ]; then id="$(printf '%s' "$json" | pick_model loaded)"; fi
+    if [ -z "$id" ] && have lms; then
+      psj="$(lms ps --json 2>/dev/null </dev/null | jq -c 'if type == "array" then map(.state = "loaded") else . end' 2>/dev/null || true)"
+      if [ -n "$psj" ]; then id="$(printf '%s' "$psj" | pick_model loaded)"; fi
+    fi
+    [ -z "$id" ] || src=loaded
+  fi
+  if [ -z "$id" ]; then
+    if [ -n "$json" ]; then id="$(printf '%s' "$json" | pick_model downloaded)"; fi
+    if [ -z "$id" ] && have lms; then
+      lsj="$(lms ls --json 2>/dev/null </dev/null || true)"
+      if [ -n "$lsj" ]; then id="$(printf '%s' "$lsj" | pick_model downloaded)"; fi
+    fi
+    if [ -n "$id" ]; then
+      src=auto-picked
+      if [ "${WORKENV_LMS_AUTOLOAD:-1}" = "0" ]; then
+        info "WORKENV_LMS_AUTOLOAD=0: not loading $id"
+      elif have lms; then
+        run lms load "$id" </dev/null || warn "lms load $id failed; load it in LM Studio yourself"
+      else
+        warn "lms CLI not found; load $id in LM Studio yourself"
+      fi
+    fi
+  fi
+  if [ -n "$id" ]; then
+    info "PI_MODEL_ID=$id (source: $src)"
+    case "$src" in loaded|auto-picked) save_config PI_MODEL_ID "$id" ;; esac
+  else
+    src=none
+    warn "no LM Studio model found (LM Studio not running, or no LLMs downloaded); the model-specific parts are skipped"
+    warn "load a model and re-run: ./install.sh --yes --only shell-agent  (or export PI_MODEL_ID=<id from: lms ls>)"
+  fi
+  PI_MODEL_ID="$id"; PI_MODEL_SOURCE="$src"
+  export PI_MODEL_ID PI_MODEL_SOURCE
 }
 
 # managed_block PATH ID: block body on stdin. Maintains a marker-delimited block in PATH:

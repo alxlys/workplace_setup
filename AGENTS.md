@@ -9,7 +9,7 @@ Nobody may be watching: follow this file exactly.
 - Never `git commit` or push in this repo.
 - Never edit files outside what `install.sh` does. Do not edit this repo's code to make a run pass.
 - Never delete anything under `~/.workenv-backups/`.
-- Do not invent values for `REPO_DIR`, `TICKET_PREFIX` or `PI_MODEL_ID`. Ask the human, or read `~/.config/workenv/config.env`.
+- Do not invent values for `REPO_DIR` or `TICKET_PREFIX`. Ask the human, or read `~/.config/workenv/config.env`. (`PI_MODEL_ID` is optional; see below.)
 - `REPO_DIR` is the human's main work git repository (used for worktrees/task workspaces), not this workplace_setup clone.
 - If a brew install, network call or write to `$HOME` is denied by the sandbox, stop and report it to the human. Do not work around it.
 - Keep the clone where it is: hooks, `~/.local/bin` symlinks and the pi extension point into it. Do not move it or run it from a temp dir.
@@ -21,11 +21,18 @@ uname -s                          # must be Darwin
 command -v brew git               # brew missing: stop and ask
 xcode-select -p                   # Xcode CLT present
 command -v node npm pi claude codex   # missing ones are prerequisites, not installed here (missing pi only warns)
-cat ~/.config/workenv/config.env  # REPO_DIR, TICKET_PREFIX, PI_MODEL_ID
+cat ~/.config/workenv/config.env  # REPO_DIR, TICKET_PREFIX (PI_MODEL_ID optional)
 pwd                               # stable path, not a temp dir
 ```
-If any of the three config values is neither saved nor given by the human, ask. Then export them:
-`export REPO_DIR=... TICKET_PREFIX=... PI_MODEL_ID=...` (`--yes` fails without them). Exported values are not saved to `config.env`; re-export them for every later run.
+If `REPO_DIR` or `TICKET_PREFIX` is neither saved nor given by the human, ask. Then export them:
+`export REPO_DIR=... TICKET_PREFIX=...` (`--yes` fails without them). Exported values are not saved to `config.env`; re-export them for every later run.
+
+`PI_MODEL_ID` (LM Studio model for the shell agent) is optional. If the human did not give one and `config.env` has none, decide before running install:
+1. `lms ps` and `lms ls` (or `curl -s http://127.0.0.1:1234/api/v0/models`). If an LLM is loaded, use it.
+2. Otherwise choose the most suitable downloaded LLM (not embeddings) for a local coding/shell agent: tool-use support, instruct/coder tuned, the largest that leaves RAM headroom (check `sysctl hw.memsize`). Load it with `lms load <id>`.
+3. `export PI_MODEL_ID=<id>`, and state the choice and the reason in the final report.
+4. No LM Studio or no models: proceed without it and list loading a model plus `./install.sh --yes --only shell-agent` as a manual step. The installer only warns.
+(Without an export, the installer applies the same idea itself: config.env, then the loaded model, then a heuristic pick; `WORKENV_LMS_AUTOLOAD=0` stops it from loading.)
 
 ## Run
 ```sh
@@ -52,7 +59,7 @@ If `bash tests/test-workitem.sh` runs longer than 5 minutes, stop it and report 
 - `atuin login` only if sync is wanted (the installer leaves sync off).
 - Open a new terminal (or `source ~/.zshrc`) and make sure `~/.local/bin` is on PATH.
 - Launch the cmux app once (GUI first run).
-- Load the `PI_MODEL_ID` model in LM Studio and start its server (`bash tests/smoke.sh --live` checks reachability).
+- Make sure the chosen model is loaded in LM Studio and its server is started (`bash tests/smoke.sh --live` checks reachability and the model). If no model was found, load one and re-run `./install.sh --yes --only shell-agent`.
 - Unconfirmed on a real Mac: `brew install --cask cmux` (if it fails set `WORKENV_CMUX_TAP=manaflow-ai/cmux`) and `cmux hooks setup`.
 
 ## Failure protocol
