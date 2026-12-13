@@ -16,8 +16,8 @@ Homebrew is a prerequisite and is never installed by this repo (it needs sudo): 
 (not in dry-run). Also not installed here: Xcode CLT, git, node/npm, pi, claude, codex, LM Studio (a missing pi only warns).
 
 Required settings (nothing machine- or employer-specific is hardcoded): on first run the installer prompts for
-`REPO_DIR` (main git repo path), `TICKET_PREFIX` (Jira key prefix, letters/digits, e.g. `ABC` for `ABC-1234`; keys with
-this prefix are the "bug" keys). Answers are saved to
+`REPO_DIR` (main git repo path) and `TICKET_PREFIX` (letters and digits at the start of a Jira key, such as `ABC`
+for `ABCPLAT-1234`). Matching keys are treated as bugs. Answers are saved to
 `~/.config/workenv/config.env` (override with `WORKENV_CONFIG`). Export a variable to skip its prompt. With `--yes` and no
 value (exported or saved) the run fails naming the variable to export. `PI_MODEL_ID` (module 30) is optional and never prompts or fails (see section 3):
 
@@ -144,6 +144,9 @@ What it does:
    Schema follows https://cmux.com/docs/custom-commands (names/structure confirmed from the docs text; not run on a Mac yet).
 7. `hooks/register.sh` is sourced and `register_claude_hooks` / `register_codex_hooks` are called (skipped with a warning if
    the file is missing). Codex only runs hooks you have trusted: start `codex` and review them once via `/hooks`.
+   To bind a fresh workspace directly to a Jira item, start the first prompt with a marker line such as
+   `jr https://jira.example.com/browse/ABCPLAT-1234`. The `jr`, `jt`, `task`, and `bug` markers accept a key or
+   a Jira browse URL. Tagging a workspace that already has a folder keeps the original folder and its notes file.
 8. `sessions.md` in every work-item folder (created by `workitem_ensure` and, for old bug folders, on the first recorded
    session; never restructures anything else): header line + append-only table
    `| started | agent | session id | transcript | resume | cwd |`, one row per distinct (agent, session id), so repeat

@@ -1,4 +1,4 @@
-<!-- workenv:work-item-protocol v2 BEGIN -->
+<!-- workenv:work-item-protocol v3 BEGIN -->
 # Work item folders
 <!-- Installed by workplace_setup (modules/20-task-workspace.sh). Edit the repo copy and re-install; do not edit in place. -->
 
@@ -9,7 +9,7 @@ Every ticket/task has one folder holding its full context and progress, so any f
 - Everything else: `~/Documents/tasks/<ID>/`.
 - No Jira id yet: `~/Documents/tasks/<yyyy-mm-dd>-<short-slug>/`.
 - This workspace's folder is fixed for its life. A ticket arriving later never changes where you write: `jt <ID>` keeps the folder, records the ticket in manifest.md, links `<ID>` to it and renames the card. Never move or rename the folder.
-- Never run `jt` yourself unless the user's message has a marker line: `jt <ID>`, `task <ID>` or `bug <ID>` at the start of a line. Tickets you are asked to read or check are context only; they never tag the workspace or change your folder.
+- Run `jt` yourself only when the user supplies a marker line. A marker line starts with `jr`, `jt`, `task`, or `bug`, followed by a Jira key or browse URL. To bind a fresh workspace directly to a ticket folder, include the marker in the first prompt. Other ticket references are context only.
 - Claude Code and Codex hooks act on marker lines automatically; the Pi extension only records sessions (not markers), so pi runs `jt <ID>` itself when it sees one (path on the last output line). `jt untag` removes the ticket.
 
 ## Files
@@ -37,4 +37,4 @@ Every ticket/task has one folder holding its full context and progress, so any f
 - Put findings and decisions in README.md when they are made, not at the end.
 - One writer: when orchestrating subagents, the orchestrator writes the folder; subagents report back.
 - Keep entries short: facts, file:line, commands, results. No transcripts.
-<!-- workenv:work-item-protocol v2 END -->
+<!-- workenv:work-item-protocol v3 END -->

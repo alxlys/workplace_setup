@@ -76,7 +76,7 @@ workitem_find_ticket() {
 
 workitem_kind() {
   if [ -n "$TICKET_PREFIX" ]; then
-    case "${1:-}" in "$TICKET_PREFIX"-*) echo bug; return 0 ;; esac
+    case "${1:-}" in "$TICKET_PREFIX"*) echo bug; return 0 ;; esac
   fi
   echo task
 }
@@ -192,7 +192,7 @@ workitem_tag() {
 }
 
 # workitem_marker_ticket TEXT: ticket from the first line that starts with a marker word
-# (jt|task|bug, any case) + optional ":" + whitespace + a ticket key. Bare mentions never match.
+# (jr|jt|task|bug, any case) + optional ":" + whitespace + a ticket key or Jira browse URL.
 workitem_marker_ticket() {
   local line key p="$TICKET_PREFIX" kre='[A-Za-z][A-Za-z0-9_]+-[0-9]+' ret=1 nc
   [ -n "$p" ] && kre="$kre|${p}[0-9]+"
@@ -200,8 +200,8 @@ workitem_marker_ticket() {
   shopt -s nocasematch
   while IFS= read -r line; do
     line="${line%$'\r'}"
-    if [[ "$line" =~ ^[[:space:]]*(jt|task|bug):?[[:space:]]+($kre)($|[^A-Za-z0-9_-]) ]]; then
-      if key="$(workitem_find_ticket "${BASH_REMATCH[2]}")"; then
+    if [[ "$line" =~ ^[[:space:]]*(jr|jt|task|bug):?[[:space:]]+(https?://[^/[:space:]]+/browse/)?($kre)($|[^A-Za-z0-9_-]) ]]; then
+      if key="$(workitem_find_ticket "${BASH_REMATCH[3]}")"; then
         printf '%s\n' "$key"; ret=0; break
       fi
     fi
