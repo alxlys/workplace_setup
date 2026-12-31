@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # jt: bind the current cmux workspace to a ticket work item (folder of docs agents keep updated).
 #   jt <TICKET|slug> [title...]   resolve folder, link ticket (source=marker), bind workspace, tag it in cmux
-#   jt new <short words...>       start a dated slug folder before a ticket exists (bound to this workspace)
+#   jt new <short words...>       start a dated slug folder before a ticket exists; bound workspace: only rename the card
 #   jt resolve <ID> [--no-create] [--title T]   print the folder for ID (db, legacy probe, else create)
 #   jt link <ID> [--folder DIR|current] [--source agent|marker|branch|user-request] --evidence WHY [--related]
 #   jt remap <ID> <DIR>|--to-current --reason WHY   move ID's primary link (db only, nothing on disk moves)
@@ -233,6 +233,9 @@ case "$cmd" in
     shift
     [ $# -ge 1 ] || die "usage: jt new <short words...>"
     title="$*"
+    # A workspace keeps its first folder for life: never create a second one or rebind.
+    cur="$(workitem_current 2>/dev/null || true)"
+    if [ -n "$cur" ] && [ -d "$cur" ]; then jt_keep "$title"; fi
     dir="$(workitem_new "$@")" || die "cannot create folder for: $title"
     workitem_bind "$dir"
     jt_cmux rename "$title"

@@ -112,11 +112,13 @@ Test Zed's Java extension (jdtls) on one real worktree: go-to-definition, find r
 
 ## Section 2: task workspace (`modules/20-task-workspace.sh`)
 
-One cmux workspace = one ticket. Each ticket has a work-item folder (`~/Documents/tasks/<ID>/`, or
-`~/Documents/bugs/<ID>/` for keys starting with `TICKET_PREFIX`) with README.md, progress.md, notes.md, manifest.md and
+One cmux workspace = one ticket. Each ticket has a work-item folder (new ones are
+`~/Documents/tasks/<yyyy-mm-dd>-<slug>/`; existing `tasks/<ID>` and `bugs/<ID>` folders are kept and found automatically) with README.md, progress.md, notes.md, manifest.md and
 `artifacts/`, kept current by agents so a fresh agent can resume from it. Commands: `jt <ID> [title]` (tag the workspace,
 create/bind the folder; `jt new <words>` before a ticket exists; a workspace keeps its first folder for life, so on a bound workspace `jt <slug>`/`jt new` only rename the card), `tasks` (list), `tasks <ID>`, `tasks attach <ID>`.
-Autodetect: in a workspace with no ticket yet, the first ticket-shaped id in a prompt links it (as `jt <ID>`; `utf-8`, `sha-256`, `pr-…` and similar prefixes are ignored). Without one, a new workspace's folder/card is titled from the prompt's first line (~40 chars) instead of `task NNNNNN`. `jt rename "<title>"` retitles the current item and card (`<ID> <title>` when linked) without moving the folder.
+The ticket-to-folder map is a SQLite db (`~/.local/state/workenv/workitems.db`, override `WORKITEM_DB`; needs `sqlite3`, which macOS ships; without it everything still works from the folders, with a warning). `jt resolve|link|remap|unlink|history <ID>` read and edit it; none of them moves files. Run `jt reindex --dry-run`, then `jt reindex`, once to adopt folders that predate the map.
+If `jt <ID>` names a ticket already linked to another folder, the workspace is bound to that folder instead.
+Ticket hints: the prompt hook never links a bare mention. It lists ticket-shaped ids as candidates for the agent, which runs `jt <ID>` when the subject is clear (`utf-8`, `sha-256`, `pr-…` and similar are ignored; `WORKITEM_HINT_IDS=0` turns hints off). Without a marker line, a new workspace's folder/card is titled from the prompt's first line (~40 chars) instead of `task NNNNNN`. `jt rename "<title>"` retitles the current item and card (`<ID> <title>` when linked) without moving the folder.
 Ticket cards are titled `<ID> <Jira summary>`, fetched using the Python Jira API script specified by `WORKENV_JIRA_API` (also needs `JIRA_TOKEN`; falls back to the bare id).
 
 Toggles (environment variables):
@@ -141,8 +143,8 @@ What it does:
    after a blank line. Files are created if missing, backed up before change, untouched if the content is identical.
    To change the protocol, edit the repo template and bump `vN`; re-run.
 6. cmux "Task workspace" command in `~/.config/cmux/cmux.json` (`commands` array, entry replaced by name so re-runs do not
-   duplicate): top-left shell, top-right `micro <work item>/notes.md`, bottom agent pane focused, cwd = `REPO_DIR`. The notes
-   pane waits until `jt <ID>` has bound the workspace, then opens that item's notes.md. Then `cmux reload-config` (non-fatal).
+   duplicate): top-left shell, top-right `micro <work item>/notes.md`, bottom agent pane focused, cwd = `REPO_DIR`. Each pane
+   first creates or reads the workspace's folder (`jt new`) and exports `WORKITEM_DIR`; the notes pane then opens its notes.md. Then `cmux reload-config` (non-fatal).
    Schema follows https://cmux.com/docs/custom-commands (names/structure confirmed from the docs text; not run on a Mac yet).
 7. `hooks/register.sh` is sourced and `register_claude_hooks` / `register_codex_hooks` are called (skipped with a warning if
    the file is missing). Codex only runs hooks you have trusted: start `codex` and review them once via `/hooks`.
@@ -154,7 +156,7 @@ What it does:
    `| started | agent | session id | transcript | resume | cwd |`, one row per distinct (agent, session id), so repeat
    SessionStart events (resume/clear/compact) add nothing. The Claude and Codex SessionStart hooks write it through the single
    shared function `workitem_record_session` (`lib/workitem.sh`), which still writes the `- session ...` lines in manifest.md;
-   `tasks` keeps reading manifest.md, so it needs no change and old folders keep working. Agents are told (protocol block v2 and
+   `tasks` keeps reading manifest.md, so it needs no change and old folders keep working. Agents are told (protocol block and
    the README template) to open `sessions.md` and grep the transcripts newest first when context is missing.
 9. Pi: `extensions/pi/workenv-sessions.ts` is symlinked to `~/.pi/agent/extensions/workenv-sessions.ts` (skipped with
    `WORKENV_SKIP_HOOKS=1`). On `session_start` it calls `bin/wi-record-session` (symlinked into `~/.local/bin`, which must be
@@ -167,9 +169,9 @@ What it does:
 
 - `command -v jq` succeeds after install (if not, run `brew install jq`; the session hooks need it).
 - `jt TEST-1` in a cmux workspace: workspace renamed/coloured, folder created, path printed last; `tasks` lists it; `tasks TEST-1`.
-- Tagging is explicit only: a prompt line starting with `jt`, `task` or `bug` (any case, optional `:`) plus a ticket key tags the workspace. A bare mention (`see ABC-1`, `check bug ABC-1`) must not. `jt untag` clears it (the `clear-status jira` cmux call is unverified).
+- The hook tags only on a marker: a prompt line starting with `jr`, `jt`, `task` or `bug` (any case, optional `:`) plus a ticket key or Jira browse URL. A bare mention (`see ABC-1`, `check bug ABC-1`) only adds a "Candidate ticket ids" hint. `jt untag` clears it (the `clear-status jira` cmux call is unverified).
 - Late ticket: in a cmux workspace run `jt new demo`, then `jt TEST-1`: the card is renamed `TEST-1 demo`, the folder is unchanged
-  (same path printed), and `~/Documents/tasks/TEST-1` (or `bugs/TEST-1`) is a symlink to it; `tasks TEST-1` shows that folder.
+  (same path printed) and no symlink is created; `jt resolve TEST-1` and `tasks TEST-1` show that folder.
 - `micro` edit a file, wait ~5 s: autosave happens; files appear in `~/.config/micro/backups` while editing, and undo history
   survives reopening (`saveundo`).
 - `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.pi/agent/AGENTS.md` each contain exactly one protocol block, with your prefix.
@@ -178,7 +180,7 @@ What it does:
 ### Manual checks on the Mac (unconfirmed)
 
 - The "Task workspace" command shows up in cmux (command palette / "+" menu) with the right layout, focus on the agent pane,
-  and the notes pane opening `notes.md` after `jt <ID>`. If cmux rejects the JSON, compare with
+  and the notes pane opening `notes.md`. If cmux rejects the JSON, compare with
   https://cmux.com/docs/custom-commands and adjust `TW_FILTER` in the module.
 - `CMUX_WORKSPACE_ID` is the env var name `lib/workitem.sh` and the notes pane use to key the workspace; confirm it exists in
   cmux terminals (`env | grep CMUX`).

@@ -57,7 +57,7 @@ An agent performing the install should follow `AGENTS.md`.
 
 Section 2 (`modules/20-task-workspace.sh`) adds a cmux "Task workspace" command (shell, `micro` notes editor, agent pane),
 agent hooks, and per-ticket work items. `jt <ID> [title]` binds the current cmux workspace to a ticket and creates its folder;
-`tasks` lists items, `tasks <ID>` shows one with resume commands. Folders live in `~/Documents/tasks/<ID>/` (bugs with your
-ticket prefix in `~/Documents/bugs/<ID>/`) and hold `README.md`, `progress.md`, `notes.md`, `manifest.md` and `artifacts/`;
+`tasks` lists items, `tasks <ID>` shows one with resume commands. New folders are `~/Documents/tasks/<date>-<slug>/`
+(existing `~/Documents/bugs/<ID>/` folders keep working; `jt resolve <ID>` prints the folder for a ticket) and hold `README.md`, `progress.md`, `notes.md`, `manifest.md` and `artifacts/`;
 agents are told how to keep them current via a protocol block installed into `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`
 and `~/.pi/agent/AGENTS.md`.

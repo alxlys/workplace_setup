@@ -55,7 +55,7 @@ if [ -z "${TICKET_PREFIX:-}" ] && [ -f "$WORKENV_CONFIG" ]; then
 fi
 TICKET_PREFIX="$(printf '%s' "${TICKET_PREFIX:-}" | tr '[:lower:]' '[:upper:]')"
 
-_WI_DENY=" UTF SHA ISO RFC CVE X HTTP TLS SSL IPV MD AES RSA ECMA ES PEP PR ARMX86 WIN MAC GPT JDK JSR JEP JIRA CWE OWASP IEEE ISBN UTC GMT COVID IPV4 IPV6 H P Q V "
+_WI_DENY=" UTF SHA ISO RFC CVE X HTTP TLS SSL IPV MD AES RSA ECMA ES PEP PR ARM X86 WIN MAC GPT JDK JSR JEP JIRA CWE OWASP IEEE ISBN UTC GMT COVID IPV4 IPV6 H P Q V "
 
 # _wi_esc VALUE: escape for the replacement side of sed 's|..|..|'.
 _wi_esc() { printf '%s' "$1" | tr '\n' ' ' | sed -e 's/[\\&|]/\\&/g'; }
@@ -395,7 +395,7 @@ EOT
   if [ "${#s}" -gt 40 ]; then
     s="${s:0:40}"
     case "$s" in *" "*) s="${s% *}" ;; esac
-    s="$s…"
+    s="${s}…"
   fi
   printf '%s\n' "${s:-$(workitem_auto_title)}"
 }

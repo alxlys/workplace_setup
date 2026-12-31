@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # UserPromptSubmit hook (Claude Code / Codex CLI): tag only from an explicit marker line
-# in the prompt (`jt|task|bug <ID>` at line start, via jt); unbound cmux workspaces get a summary-titled slug folder.
+# in the prompt (`jr|jt|task|bug <ID or Jira browse URL>` at line start, via jt); unbound cmux workspaces get a summary-titled slug folder.
 # Point the agent at the work-item folder once per session. Never blocks the prompt.
 #   prompt-submit.sh --agent claude|codex   (hook JSON on stdin; plain stdout is added as context)
 # Both agents send {session_id, cwd, prompt, ...} on stdin.
@@ -27,7 +27,7 @@ resolve() {
   local prompt="$1" id out base
   DIR=""
   if id="$(workitem_marker_ticket "$prompt")"; then
-    # Explicit marker line (jt|task|bug <ID>): the only thing that links (source=marker, done by `jt <ID>`).
+    # Explicit marker line (jr|jt|task|bug <ID or browse URL>): the only thing that links (source=marker, done by `jt <ID>`).
     out="$("$ROOT/bin/jt" "$id" 2>/dev/null)" || return 1
     DIR="$(printf '%s\n' "$out" | tail -n1)"
   elif [ -n "${WORKITEM_DIR:-}" ] && [ -d "$WORKITEM_DIR" ]; then
@@ -41,12 +41,12 @@ resolve() {
       DIR="$(printf '%s\n' "$out" | tail -n1)"
     fi
   elif [ -n "${CMUX_WORKSPACE_ID:-}" ]; then
-    : # unbound cmux workspace: a slug folder is created below unless the prompt names a ticket
+    : # unbound cmux workspace: a slug folder is created below (ticket ids in the prompt are only hinted)
   else
     return 1
   fi
   if [ -z "$DIR" ]; then
-    # Unbound cmux workspace, no marker, no ticket in the prompt: bind a slug folder titled by a summary of the prompt.
+    # Unbound cmux workspace, no marker: bind a slug folder titled by a summary of the prompt.
     out="$("$ROOT/bin/jt" new "$(workitem_summary_title "$prompt")" 2>/dev/null)" || return 1
     DIR="$(printf '%s\n' "$out" | tail -n1)"
   fi

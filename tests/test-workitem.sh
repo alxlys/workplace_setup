@@ -133,6 +133,9 @@ check "10 no: SHA-256 look-alike" '[ -z "$(mk "jt SHA-256")" ]'
 check "10 UTF-8 line skipped, next marker used" '[ "$(mk "$(printf "jt UTF-8\njt ABC-9\n")")" = ABC-9 ]'
 check "10 no: key glued to text" '[ -z "$(mk "jt ABC-12x")" ] || [ "$(mk "jt ABC-12x")" != ABC-12 ]'
 
+check "10 jr with browse URL" '[ "$(mk "jr https://jira.example.com/browse/ABC-42")" = ABC-42 ]'
+check "10 candidates: real ids only" '[ "$(workitem_find_tickets "see ABC-7, arm-64, x86-64, win-11, pr-12 and XYZ-8" | tr "\n" " ")" = "ABC-7 XYZ-8 " ]'
+
 # 11. jt untag
 newws 11
 d11="$("$JT" new untag demo | tail -n1)"
@@ -170,7 +173,8 @@ fresh() {
   export WORKITEM_DB="$D/state/workitems.db" WORKITEM_TASKS_ROOT="$D/tasks" WORKITEM_BUGS_ROOT="$D/bugs"
   mkdir -p "$D/state" "$WORKITEM_TASKS_ROOT" "$WORKITEM_BUGS_ROOT"
 }
-dbq() { sqlite3 "$WORKITEM_DB" "$1"; }
+# Queries below use "..." for strings (they sit in single-quoted shell); newer sqlite3 builds only accept '...'.
+dbq() { sqlite3 "$WORKITEM_DB" "$(printf '%s' "$1" | tr '"' "'")"; }
 flist() { (cd "$WORKITEM_TASKS_ROOT" && find . -type f | sort); }
 if command -v sqlite3 >/dev/null 2>&1; then
 
@@ -187,12 +191,12 @@ check "13 --no-create: empty, rc 1" 'o="$("$JT" resolve ABC-903 --no-create 2>/d
 dA="$("$JT" new res db a | tail -n1)"; mkdir -p "$WORKITEM_BUGS_ROOT/ABC-904"
 "$JT" link ABC-904 --folder "$dA" --source agent --evidence t13 >/dev/null 2>&1
 check "13 db beats legacy" '[ "$("$JT" resolve ABC-904 2>/dev/null | tail -n1)" = "$(workitem_realpath "$dA")" ]'
+dE="$("$JT" new res env | tail -n1)"   # created while unbound: a bound workspace never gets a second folder
 # state file (bound folder whose manifest ticket matches) beats db
 dB="$("$JT" new res db b | tail -n1)"; workitem_tag "$dB" ABC-904
 newws 13; workitem_bind "$dB"
 check "13 bound folder beats db" '[ "$("$JT" resolve ABC-904 2>/dev/null | tail -n1)" = "$dB" ]'
 # env beats everything
-dE="$("$JT" new res env | tail -n1)"
 check "13 WORKITEM_DIR beats all" '[ "$(WORKITEM_DIR="$dE" "$JT" resolve ABC-904 2>/dev/null | tail -n1)" = "$dE" ]'
 unset CMUX_WORKSPACE_ID
 
@@ -229,6 +233,7 @@ check "16 remap announces" 'printf "%s" "$e16" | grep -q "^jt: remapped ABC-930:
 check "16 remap moved primary" '[ "$("$JT" resolve ABC-930 2>/dev/null | tail -n1)" = "$(workitem_realpath "$dB")" ]'
 check "16 remap history row" '[ "$(dbq "select count(*) from ref_history where ref=\"ABC-930\" and action=\"remap\" and reason=\"wrong folder\"")" = 1 ]'
 check "16 history shows 2 rows" '[ "$("$JT" history ABC-930 2>/dev/null | grep -c "| link |\|| remap |")" = 2 ]'
+check "16 tasks <ID> follows the remap, even with WORKITEM_DIR set" '[ "$(WORKITEM_DIR="$dA" "$TASKS" ABC-930 2>/dev/null | head -n1)" = "$(workitem_realpath "$dB")" ]'
 check "16 file listing identical" '[ "$(flist)" = "$before" ]'
 "$JT" remap ABC-930 "$dA" --reason undo >/dev/null 2>&1
 check "16 remap back restores" '[ "$("$JT" resolve ABC-930 2>/dev/null | tail -n1)" = "$(workitem_realpath "$dA")" ] && [ "$(flist)" = "$before" ]'
@@ -268,6 +273,7 @@ else
 fi
 
 # 19. sqlite3 absent (PATH stripped): jt resolve exits 0 with a warning and still yields a folder
+if [ "$SYM" = 1 ]; then
 fresh
 mkdir -p "$T/nosql"
 for c in env bash sh sed grep awk date mkdir cat head tail tr sort ls rm mv cp mktemp basename dirname readlink find wc uniq cut printf touch ln chmod id uname jq cmux sleep rmdir expr; do
@@ -277,6 +283,9 @@ r19="$(PATH="$T/nosql" "$JT" resolve ABC-960 2>"$T/e19")"; rc19=$?
 check "19 no sqlite3: rc 0, folder printed" '[ "$rc19" = 0 ] && [ -d "$(printf "%s" "$r19" | tail -n1)" ]'
 check "19 no sqlite3: warning printed" 'grep -q "db unavailable" "$T/e19"'
 check "19 no sqlite3: no db file" '[ ! -e "$WORKITEM_DB" ]'
+else
+  echo "SKIP: 19 stripped PATH (symlinks unavailable)"
+fi
 
 # 20. workitem_tag creates no symlink; an existing symlink is left untouched
 fresh

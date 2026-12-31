@@ -74,10 +74,12 @@ list_items() {
 }
 
 show_item() {
-  local id="$1" dir p d
-  dir="$(workitem_dir "$id")"
+  local id="$1" dir="" p d
+  # Tickets: the id->folder map decides (links and remaps); WORKITEM_DIR is unset because it would win for any id.
+  if workitem_is_ticket "$id"; then dir="$(unset WORKITEM_DIR; workitem_resolve "$id" --no-create)" || dir=""; fi
+  [ -n "$dir" ] || dir="$(workitem_dir "$id")"
   if [ ! -d "$dir" ]; then
-    # Slug folder tagged with this ticket in its manifest (alias link missing).
+    # Slug folder tagged with this ticket in its manifest (no map entry).
     dir=""
     for d in "$WORKITEM_TASKS_ROOT"/*/; do
       d="${d%/}"

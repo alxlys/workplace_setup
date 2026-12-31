@@ -138,7 +138,7 @@ fi
 # ---------------------------------------------------------------- 20-task-workspace
 if want task-workspace; then
   echo "-- module: task-workspace"
-  need_cmd jq fail; need_cmd micro fail
+  need_cmd jq fail; need_cmd micro fail; need_cmd sqlite3 warn
   for b in jt tasks wi-record-session; do check_link "$ROOT/bin/$b" "$BIN/$b"; done
   check_link "$ROOT/extensions/pi/workenv-sessions.ts" "$HOME/.pi/agent/extensions/workenv-sessions.ts"
   [ -d "$HOME/Documents/tasks" ] && pass "~/Documents/tasks exists" || fail "~/Documents/tasks missing"

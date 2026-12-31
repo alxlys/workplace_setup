@@ -9,7 +9,7 @@ Every ticket/task has one folder holding its full context and progress, so any f
 - New folders: `~/Documents/tasks/<yyyy-mm-dd>-<slug>`, created by `jt new <words>` or by the cmux task workspace. Folders are never moved, renamed or deleted.
 - Infer the ticket subject from the user's request, conversation context, branch/worktree, and candidate IDs surfaced by hooks. When the subject is clear, run `jt <ID>` to link it and rename the task/card/header; do not require a marker line. Ask the user only when the subject is ambiguous. Keep context-only ticket references unlinked.
 - If evidence shows the work for <ID> lives in another folder (or the user asks), run `jt remap <ID> <folder|--to-current> --reason "..."`. It only edits the id->folder map (never moves files); announce it as `remapped <ID>: <old> -> <new> (<reason>)`. `jt history <ID>` shows the trail; remap back to undo. `jt unlink <ID>` removes a wrong link (`jt untag` is an alias).
-- Marker lines (`jt|task|bug <ID>`) remain an optional explicit override and are not required.
+- Marker lines remain an optional explicit override and are not required: a line starting with `jr`, `jt`, `task` or `bug`, then a Jira key or browse URL. Claude Code and Codex hooks act on them automatically; the Pi extension only records sessions, so pi runs `jt <ID>` itself.
 
 ## Files
 - `README.md`: entry point. Rewrite in place, keep current, <= ~120 lines. Contents, in order:
