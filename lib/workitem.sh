@@ -12,6 +12,7 @@
 # manifest.md line formats (contract with agent hook scripts):
 #   started: <ISO-8601 local time>
 #   ticket: <ID>
+#   done: <yyyy-mm-dd>   (only while the item is finished; removed on reopen)
 #   title: <title>
 #   kind: <bug|task>
 #   repo: <path>
@@ -23,12 +24,12 @@
 #      workitem_slug, workitem_ensure (wrapper), workitem_ensure_at, workitem_new, workitem_manifest_get, workitem_title,
 #      workitem_tag, workitem_untag, workitem_manifest_ticket_lines, workitem_manifest_append, workitem_record_session,
 #      workitem_current, workitem_bind, workitem_realpath, workitem_auto_title, workitem_summary_title, workitem_set_title,
-#      workitem_lock/unlock, workitem_marker_ticket, workitem_jira_summary.
+#      workitem_lock/unlock, workitem_marker_ticket, workitem_jira_summary, workitem_done, workitem_reopen.
 # DB layer (SQLite, fail soft: warn on stderr, never fatal): _wi_sql, _wi_q, _wi_qn, _wi_actor, workitem_db_init,
 #      workitem_db_folder_id, workitem_db_register, workitem_db_ref_add, workitem_db_lookup, workitem_db_primary_paths,
 #      workitem_db_history_add.
 # Resolver and mapping: workitem_resolve ID [--no-create] [--title T] [--repo R] [--name SLUG],
-#      workitem_link ID DIR SOURCE EVIDENCE [related], workitem_remap ID DIR REASON, workitem_unlink ID [REASON],
+#      workitem_link ID DIR SOURCE EVIDENCE [related], workitem_remap ID DIR REASON, workitem_unlink ID [REASON [DIR]],
 #      workitem_history ID, workitem_reindex [--dry-run].
 
 # _wi_realdir FILE: absolute dir of FILE after following symlinks (no readlink -f; macOS-safe).
@@ -192,6 +193,7 @@ workitem_ensure() {
 
 # workitem_manifest_get DIR KEY: first value of "KEY:" in DIR/manifest.md (empty if none).
 workitem_manifest_get() {
+  [ -f "$1/manifest.md" ] || return 0   # old folders have none; must not fail under set -e + pipefail
   sed -n "s/^$2: *//p" "$1/manifest.md" 2>/dev/null | head -n1
 }
 
@@ -291,6 +293,43 @@ workitem_untag() {
   grep -v '^ticket:' "$m" >"$tmp"; cat "$tmp" >"$m"; rm -f "$tmp"
   workitem_manifest_append "$dir" "- note $(_wi_now): ticket removed (was $old)"
   return 0
+}
+
+# _wi_readme_state DIR LINE: put LINE under the README's first heading, replacing our previous DONE/REOPENED line.
+_wi_readme_state() {
+  local f="$1/README.md" tmp
+  [ -e "$f" ] || printf '# %s\n' "$(basename "$1")" >"$f"
+  tmp="$(mktemp "${TMPDIR:-/tmp}/workitem.XXXXXX")"
+  WI_LINE="$2" awk '
+    /^(DONE|REOPENED) [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9](:|$)/ { next }
+    { l[++n] = $0; if (!h && /^# /) h = n }
+    END {
+      if (!h) print ENVIRON["WI_LINE"]
+      for (i = 1; i <= n; i++) { print l[i]; if (i == h) print ENVIRON["WI_LINE"] }
+    }' "$f" >"$tmp" && cat "$tmp" >"$f"
+  rm -f "$tmp"
+}
+
+# workitem_done DIR [SUMMARY]: mark the item finished (manifest "done:" + dated note, README line). Repeat to change the summary.
+workitem_done() {
+  local dir="$1" m="$1/manifest.md" text day
+  text="$(printf '%s' "${2:-}" | tr '\n' ' ')"
+  day="$(date +%Y-%m-%d)"
+  [ -e "$m" ] || printf '# Manifest: %s\n' "$(basename "$dir")" >"$m"
+  _wi_set_line "$m" done "$day"
+  workitem_manifest_append "$dir" "- note $(_wi_now): done${text:+: $text}"
+  _wi_readme_state "$dir" "DONE $day${text:+: $text}"
+}
+
+# workitem_reopen DIR [REASON]: undo workitem_done; returns 1 if the item is not done. History stays in the manifest.
+workitem_reopen() {
+  local dir="$1" m="$1/manifest.md" text tmp
+  [ -n "$(workitem_manifest_get "$dir" done)" ] || return 1
+  text="$(printf '%s' "${2:-}" | tr '\n' ' ')"
+  tmp="$(mktemp "${TMPDIR:-/tmp}/workitem.XXXXXX")"
+  grep -v '^done:' "$m" >"$tmp"; cat "$tmp" >"$m"; rm -f "$tmp"
+  workitem_manifest_append "$dir" "- note $(_wi_now): reopened${text:+: $text}"
+  _wi_readme_state "$dir" "REOPENED $(date +%Y-%m-%d)${text:+: $text}"
 }
 
 workitem_manifest_append() {
@@ -530,6 +569,24 @@ _wi_kind_for() {
 # _wi_ticket_matches DIR ID: DIR's manifest has "ticket: ID".
 _wi_ticket_matches() { workitem_manifest_ticket_lines "$1" | grep -qxF -- "$2"; }
 
+# _wi_owns DIR ID HAVE_DB: DIR is ID's folder: primary db link, or a manifest "ticket: ID" line that is not a
+# leftover (remap edits only the db, so the old folder keeps its line; ref_history tells).
+_wi_owns() {
+  local rp fid gone=""
+  if [ "$3" = 1 ]; then
+    rp="$(workitem_realpath "$1")"
+    if workitem_db_primary_paths "$2" | grep -qxF -- "$rp"; then return 0; fi
+  fi
+  _wi_ticket_matches "$1" "$2" || return 1
+  if [ "$3" = 1 ]; then
+    fid="$(workitem_db_folder_id "$rp")"
+    if [ -n "$fid" ]; then
+      gone="$(_wi_sql "SELECT 1 FROM ref_history WHERE ref=$(_wi_q "$2") AND old_folder_id=$fid AND action IN ('remap','unlink') LIMIT 1;")" || gone=""
+    fi
+  fi
+  [ -z "$gone" ]
+}
+
 # _wi_unique_dir BASE: BASE, else BASE-2, BASE-3, ... (first that does not exist).
 _wi_unique_dir() {
   local base="$1" d="$1" n=1
@@ -630,8 +687,9 @@ SELECT f.path FROM folder_ref r JOIN folder f ON f.id=r.folder_id WHERE r.ref=$q
 }
 
 # workitem_resolve ID [--no-create] [--title T] [--repo R] [--name SLUG]: print the absolute folder for ID.
-# Order: $WORKITEM_DIR; cmux binding (if it is ID's folder); db; legacy probe (backfills db, legacy=1);
-# manifest scan (only when sqlite3 is absent); create $WORKITEM_TASKS_ROOT/<date>-<slug> (never under bugs/).
+# Order: $WORKITEM_DIR, then the cmux binding (each only if it is ID's folder); db; legacy probe (backfills db, legacy=1);
+# manifest scan (only when sqlite3 is absent); $WORKITEM_DIR when it has no ticket yet (ID is new, so it is this task's);
+# create $WORKITEM_TASKS_ROOT/<date>-<slug> (never under bugs/).
 # rc 1 only with --no-create and nothing found. Warns on stderr when ID maps to several folders.
 workitem_resolve() {
   local id="${1:-}" nocreate=0 title="" repo="" name="" have_db=0
@@ -651,27 +709,13 @@ workitem_resolve() {
     esac
   done
 
-  # 1. explicit env
-  if [ -n "${WORKITEM_DIR:-}" ] && [ -d "$WORKITEM_DIR" ]; then
-    printf '%s\n' "$WORKITEM_DIR"
-    return 0
-  fi
   if _wi_db_ready; then have_db=1; fi
 
-  # 2. cmux workspace binding, only when it is ID's folder
+  # 1-2. current folder ($WORKITEM_DIR, else the cmux workspace binding), only when it is ID's folder
   cur="$(workitem_current 2>/dev/null || true)"
-  if [ -n "$cur" ] && [ -d "$cur" ]; then
-    if _wi_ticket_matches "$cur" "$id"; then
-      printf '%s\n' "$cur"
-      return 0
-    fi
-    if [ "$have_db" = 1 ]; then
-      rp="$(workitem_realpath "$cur")"
-      if workitem_db_lookup "$id" | grep -qxF -- "$rp"; then
-        printf '%s\n' "$cur"
-        return 0
-      fi
-    fi
+  if [ -n "$cur" ] && [ -d "$cur" ] && _wi_owns "$cur" "$id" "$have_db"; then
+    printf '%s\n' "$cur"
+    return 0
   fi
 
   # 3. db
@@ -724,6 +768,10 @@ EOF
 
   # 5. create
   if [ "$nocreate" = 1 ]; then return 1; fi
+  if [ -n "${WORKITEM_DIR:-}" ] && [ -d "$WORKITEM_DIR" ] && [ -z "$(workitem_manifest_get "$WORKITEM_DIR" ticket)" ]; then
+    printf '%s\n' "$WORKITEM_DIR"
+    return 0
+  fi
   if [ -n "$name" ]; then base="$WORKITEM_TASKS_ROOT/$(workitem_slug "$name")"
   else base="$WORKITEM_TASKS_ROOT/$(workitem_slug "$id $title")"; fi
   cand="$base"
@@ -848,17 +896,26 @@ COMMIT;" >/dev/null || return 0
   return 0
 }
 
-# workitem_unlink ID [REASON]: delete ID's db link (primary row, else the newest row) with a history row, and clear
+# workitem_unlink ID [REASON [DIR]]: delete ID's db link (primary row, else the newest row) with a history row, and clear
 # the manifest ticket: line when it equals ID. rc 1 when ID has no link. Nothing on disk is moved or deleted.
+# With DIR only ID's link to that folder is dropped; a link to another folder (after a remap) is kept.
 workitem_unlink() {
-  local id="${1:-}" reason="${2:-}" qi row fid p now
+  local id="${1:-}" reason="${2:-}" only="${3:-}" qi row fid p now cond=""
   if [ -z "$id" ]; then
-    echo "usage: workitem_unlink ID [REASON]" >&2
+    echo "usage: workitem_unlink ID [REASON [DIR]]" >&2
     return 2
   fi
   _wi_db_ready || return 0
   qi="$(_wi_q "$id")"
-  row="$(_wi_sql "SELECT r.folder_id||'|'||f.path FROM folder_ref r JOIN folder f ON f.id=r.folder_id WHERE r.ref=$qi ORDER BY r.is_primary DESC, r.added_at DESC LIMIT 1;")" || return 0
+  if [ -n "$only" ]; then
+    p="$(workitem_realpath "$only")"
+    cond=" AND f.path=$(_wi_q "${p:-$only}")"
+  fi
+  row="$(_wi_sql "SELECT r.folder_id||'|'||f.path FROM folder_ref r JOIN folder f ON f.id=r.folder_id WHERE r.ref=$qi$cond ORDER BY r.is_primary DESC, r.added_at DESC LIMIT 1;")" || return 0
+  if [ -z "$row" ] && [ -n "$only" ]; then
+    echo "jt: $id is not linked to $only; other links kept" >&2
+    return 1
+  fi
   if [ -z "$row" ]; then
     echo "jt: $id is not linked to any folder" >&2
     return 1

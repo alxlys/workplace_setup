@@ -115,7 +115,7 @@ Test Zed's Java extension (jdtls) on one real worktree: go-to-definition, find r
 One cmux workspace = one ticket. Each ticket has a work-item folder (new ones are
 `~/Documents/tasks/<yyyy-mm-dd>-<slug>/`; existing `tasks/<ID>` and `bugs/<ID>` folders are kept and found automatically) with README.md, progress.md, notes.md, manifest.md and
 `artifacts/`, kept current by agents so a fresh agent can resume from it. Commands: `jt <ID> [title]` (tag the workspace,
-create/bind the folder; `jt new <words>` before a ticket exists; a workspace keeps its first folder for life, so on a bound workspace `jt <slug>`/`jt new` only rename the card), `tasks` (list), `tasks <ID>`, `tasks attach <ID>`.
+create/bind the folder; `jt new <words>` before a ticket exists; a workspace keeps its first folder for life, so on a bound workspace `jt <slug>`/`jt new` only rename the card), `tasks` (list), `tasks <ID>`, `tasks attach <ID>`, `jt done [summary]` / `jt reopen [reason]` (or `tasks done|reopen <ID>`).
 The ticket-to-folder map is a SQLite db (`~/.local/state/workenv/workitems.db`, override `WORKITEM_DB`; needs `sqlite3`, which macOS ships; without it everything still works from the folders, with a warning). `jt resolve|link|remap|unlink|history <ID>` read and edit it; none of them moves files. Run `jt reindex --dry-run`, then `jt reindex`, once to adopt folders that predate the map.
 If `jt <ID>` names a ticket already linked to another folder, the workspace is bound to that folder instead.
 Ticket hints: the prompt hook never links a bare mention. It lists ticket-shaped ids as candidates for the agent, which runs `jt <ID>` when the subject is clear (`utf-8`, `sha-256`, `pr-…` and similar are ignored; `WORKITEM_HINT_IDS=0` turns hints off). Without a marker line, a new workspace's folder/card is titled from the prompt's first line (~40 chars) instead of `task NNNNNN`. `jt rename "<title>"` retitles the current item and card (`<ID> <title>` when linked) without moving the folder.
@@ -170,6 +170,7 @@ What it does:
 - `command -v jq` succeeds after install (if not, run `brew install jq`; the session hooks need it).
 - `jt TEST-1` in a cmux workspace: workspace renamed/coloured, folder created, path printed last; `tasks` lists it; `tasks TEST-1`.
 - The hook tags only on a marker: a prompt line starting with `jr`, `jt`, `task` or `bug` (any case, optional `:`) plus a ticket key or Jira browse URL. A bare mention (`see ABC-1`, `check bug ABC-1`) only adds a "Candidate ticket ids" hint. `jt untag` clears it (the `clear-status jira` cmux call is unverified).
+- `tasks done TEST-1 trying it`: README.md gets `DONE <date>: trying it` under its heading, `tasks` shows `done`; `tasks reopen TEST-1` reverts it to `REOPENED <date>`.
 - Late ticket: in a cmux workspace run `jt new demo`, then `jt TEST-1`: the card is renamed `TEST-1 demo`, the folder is unchanged
   (same path printed) and no symlink is created; `jt resolve TEST-1` and `tasks TEST-1` show that folder.
 - `micro` edit a file, wait ~5 s: autosave happens; files appear in `~/.config/micro/backups` while editing, and undo history

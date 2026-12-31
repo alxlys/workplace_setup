@@ -2,12 +2,13 @@
 # jt: bind the current cmux workspace to a ticket work item (folder of docs agents keep updated).
 #   jt <TICKET|slug> [title...]   resolve folder, link ticket (source=marker), bind workspace, tag it in cmux
 #   jt new <short words...>       start a dated slug folder before a ticket exists; bound workspace: only rename the card
-#   jt resolve <ID> [--no-create] [--title T]   print the folder for ID (db, legacy probe, else create)
+#   jt resolve <ID> [--no-create] [--title T]   print ID's own folder, also from another task (db, legacy probe, else create)
 #   jt link <ID> [--folder DIR|current] [--source agent|marker|branch|user-request] --evidence WHY [--related]
 #   jt remap <ID> <DIR>|--to-current --reason WHY   move ID's primary link (db only, nothing on disk moves)
-#   jt unlink <ID> [--reason WHY]   drop ID's link; jt untag = unlink the current folder's ticket
+#   jt unlink <ID> [--reason WHY]   drop ID's link; jt untag = drop the current folder's ticket only
 #   jt history <ID>               link/remap/unlink log, newest first;  jt reindex [--dry-run]  adopt old folders
 #   jt rename <title...>          set this workitem's title and card label ("<ID> <title>" when linked); folder never moves
+#   jt done [summary...] | jt reopen [reason...]   mark this workspace's item finished / take it back (any item: tasks done <ID>)
 # stdout = the value (folder path); stderr = one-line announcements. DB trouble only warns.
 set -euo pipefail
 
@@ -22,7 +23,7 @@ BIN_DIR="$(cd -P "$(dirname "$_src")" && pwd)"
 . "$BIN_DIR/../lib/workitem.sh"
 
 usage() {
-  sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//' >&2
+  sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//' >&2
   exit "${1:-2}"
 }
 die() { echo "jt: $*" >&2; exit 1; }
@@ -209,11 +210,18 @@ case "$cmd" in
     cur="$(workitem_current 2>/dev/null)" && [ -d "$cur" ] || die "no work item bound to this workspace"
     t="$(workitem_manifest_get "$cur" ticket)"
     [ -n "$t" ] || die "no ticket recorded for $cur"
-    rc=0; workitem_unlink "$t" "untag" || rc=$?
-    # unlink only clears the manifest when the db had a row; make sure the manifest is clean either way
+    rc=0; workitem_unlink "$t" "untag" "$cur" || rc=$?
+    # passing $cur keeps a link that was remapped to another folder; unlink only clears the manifest when the db had a row; make sure the manifest is clean either way
     workitem_untag "$cur" || true
     jt_cmux rename "$(workitem_title "$cur")"
     jt_cmux unstatus
+    printf '%s\n' "$cur"
+    exit 0 ;;
+
+  done|reopen)
+    shift
+    cur="$(workitem_current 2>/dev/null)" && [ -d "$cur" ] || die "no work item bound to this workspace"
+    if [ "$cmd" = done ]; then workitem_done "$cur" "$*"; else workitem_reopen "$cur" "$*" || die "not marked done: $cur"; fi
     printf '%s\n' "$cur"
     exit 0 ;;
 

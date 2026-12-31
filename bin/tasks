@@ -3,6 +3,8 @@
 #   tasks                list 20 most recently modified items
 #   tasks <ID>           folder path, progress summary, sessions with resume commands
 #   tasks attach <ID>    run jt <ID> in this workspace (re-tag + bind) and show resume commands
+#   tasks done <ID> [summary...]    mark finished
+#   tasks reopen <ID> [reason...]   take it back into work
 set -euo pipefail
 
 _src="${BASH_SOURCE[0]}"
@@ -16,7 +18,7 @@ BIN_DIR="$(cd -P "$(dirname "$_src")" && pwd)"
 . "$BIN_DIR/../lib/workitem.sh"
 
 usage() {
-  sed -n '2,5p' "$0" | sed 's/^# \{0,1\}//' >&2
+  sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//' >&2
   exit "${1:-2}"
 }
 die() { echo "tasks: $*" >&2; exit 1; }
@@ -52,7 +54,7 @@ print_sessions() {
 }
 
 list_items() {
-  local root kind d e
+  local root kind d e id t s
   {
     for root in "$WORKITEM_TASKS_ROOT:task" "$WORKITEM_BUGS_ROOT:bug"; do
       kind="${root##*:}"; root="${root%:*}"
@@ -68,14 +70,16 @@ list_items() {
   } | sort -rn | head -n 20 | while IFS="$(printf '\t')" read -r e kind id d; do
     t="$(workitem_manifest_get "$d" ticket)"
     if [ -n "$t" ] && [ "$t" != "$id" ]; then id="$id [$t]"; fi
-    printf '%-34s %-5s %-40s %3s  %s\n' "$id" "$kind" "$(item_title "$d" | cut -c1-40)" \
-      "$(session_count "$d")" "$(fmt_time "$e")"
+    if [ -n "$(workitem_manifest_get "$d" done)" ]; then s="  done"; else s=""; fi
+    printf '%-34s %-5s %-40s %3s  %s%s\n' "$id" "$kind" "$(item_title "$d" | cut -c1-40)" \
+      "$(session_count "$d")" "$(fmt_time "$e")" "$s"
   done
 }
 
-show_item() {
-  local id="$1" dir="" p d
-  # Tickets: the id->folder map decides (links and remaps); WORKITEM_DIR is unset because it would win for any id.
+# find_item ID: real folder of a work item, by id->folder map, folder name, alias or manifest ticket.
+find_item() {
+  local id="$1" dir="" d
+  # Tickets: the id->folder map decides (links and remaps); WORKITEM_DIR is unset: the current task must not influence the answer.
   if workitem_is_ticket "$id"; then dir="$(unset WORKITEM_DIR; workitem_resolve "$id" --no-create)" || dir=""; fi
   [ -n "$dir" ] || dir="$(workitem_dir "$id")"
   if [ ! -d "$dir" ]; then
@@ -89,6 +93,14 @@ show_item() {
   fi
   if [ -L "$dir" ]; then dir="$(cd -P "$dir" && pwd)"; fi
   printf '%s\n' "$dir"
+}
+
+show_item() {
+  local dir p d
+  dir="$(find_item "$1")"
+  printf '%s\n' "$dir"
+  d="$(workitem_manifest_get "$dir" done)"
+  [ -z "$d" ] || printf 'done: %s\n' "$d"
   p="$dir/progress.md"
   if [ -f "$p" ]; then
     echo
@@ -109,6 +121,13 @@ case "$1" in
     echo "$dir"
     echo "sessions:"
     print_sessions "$dir"
+    ;;
+  done|reopen)
+    [ $# -ge 2 ] || usage 2
+    op="$1"; id="$2"; shift 2
+    dir="$(find_item "$id")"
+    if [ "$op" = done ]; then workitem_done "$dir" "$*"; else workitem_reopen "$dir" "$*" || die "not marked done: $id"; fi
+    printf '%s\n' "$dir"
     ;;
   *) show_item "$1" ;;
 esac

@@ -178,7 +178,7 @@ dbq() { sqlite3 "$WORKITEM_DB" "$(printf '%s' "$1" | tr '"' "'")"; }
 flist() { (cd "$WORKITEM_TASKS_ROOT" && find . -type f | sort); }
 if command -v sqlite3 >/dev/null 2>&1; then
 
-# 13. resolve order: env > state file (bound folder) > db > legacy probe > create
+# 13. resolve order: current folder (env, else state file) if it is the ID's > db > legacy probe > create
 fresh
 r13="$("$JT" resolve ABC-901 2>/dev/null | tail -n1)"
 check "13 create under tasks/" '[ -d "$r13" ] && case "$r13" in "$WORKITEM_TASKS_ROOT"/*) true ;; *) false ;; esac && [ -z "$(ls "$WORKITEM_BUGS_ROOT")" ]'
@@ -196,9 +196,18 @@ dE="$("$JT" new res env | tail -n1)"   # created while unbound: a bound workspac
 dB="$("$JT" new res db b | tail -n1)"; workitem_tag "$dB" ABC-904
 newws 13; workitem_bind "$dB"
 check "13 bound folder beats db" '[ "$("$JT" resolve ABC-904 2>/dev/null | tail -n1)" = "$dB" ]'
-# env beats everything
-check "13 WORKITEM_DIR beats all" '[ "$(WORKITEM_DIR="$dE" "$JT" resolve ABC-904 2>/dev/null | tail -n1)" = "$dE" ]'
 unset CMUX_WORKSPACE_ID
+# WORKITEM_DIR (set in every Task workspace pane) answers only for its own ticket
+rE() { WORKITEM_DIR="$dE" "$JT" resolve "$@" 2>/dev/null | tail -n1; }
+check "13 WORKITEM_DIR: other ID gives its own folder" '[ "$(rE ABC-904)" = "$(workitem_realpath "$dA")" ]'
+check "13 WORKITEM_DIR without ticket takes a new ID" '[ "$(rE ABC-905)" = "$dE" ]'
+check "13 WORKITEM_DIR without ticket: --no-create finds nothing" '[ -z "$(rE ABC-905 --no-create)" ]'
+"$JT" link ABC-906 --folder "$dE" --source agent --evidence own >/dev/null 2>&1
+check "13 WORKITEM_DIR: own ID" '[ "$(rE ABC-906)" = "$dE" ]'
+o13="$(rE ABC-907)"
+check "13 WORKITEM_DIR with a ticket: new other ID gets a new folder" '[ -d "$o13" ] && [ "$o13" != "$dE" ] && grep -q "^ticket: ABC-906$" "$dE/manifest.md"'
+"$JT" link ABC-904 --folder "$dE" --related --source agent --evidence rel >/dev/null 2>&1
+check "13 WORKITEM_DIR: related ID still gives its primary folder" '[ "$(rE ABC-904)" = "$(workitem_realpath "$dA")" ]'
 
 # 14. two folders for one ref: warns, still prints one folder
 fresh
@@ -234,6 +243,7 @@ check "16 remap moved primary" '[ "$("$JT" resolve ABC-930 2>/dev/null | tail -n
 check "16 remap history row" '[ "$(dbq "select count(*) from ref_history where ref=\"ABC-930\" and action=\"remap\" and reason=\"wrong folder\"")" = 1 ]'
 check "16 history shows 2 rows" '[ "$("$JT" history ABC-930 2>/dev/null | grep -c "| link |\|| remap |")" = 2 ]'
 check "16 tasks <ID> follows the remap, even with WORKITEM_DIR set" '[ "$(WORKITEM_DIR="$dA" "$TASKS" ABC-930 2>/dev/null | head -n1)" = "$(workitem_realpath "$dB")" ]'
+check "16 resolve follows the remap from inside the old folder" '[ "$(WORKITEM_DIR="$dA" "$JT" resolve ABC-930 2>/dev/null | tail -n1)" = "$(workitem_realpath "$dB")" ]'
 check "16 file listing identical" '[ "$(flist)" = "$before" ]'
 "$JT" remap ABC-930 "$dA" --reason undo >/dev/null 2>&1
 check "16 remap back restores" '[ "$("$JT" resolve ABC-930 2>/dev/null | tail -n1)" = "$(workitem_realpath "$dA")" ] && [ "$(flist)" = "$before" ]'
@@ -248,6 +258,18 @@ check "17 db row gone, folder kept" '[ "$(dbq "select count(*) from folder_ref w
 check "17 ticket line cleared" '! grep -q "^ticket: ABC-940$" "$dA/manifest.md"'
 check "17 unlink history row" '[ "$(dbq "select count(*) from ref_history where ref=\"ABC-940\" and action=\"unlink\"")" = 1 ]'
 check "17 resolve --no-create rc 1 after unlink" '"$JT" resolve ABC-940 --no-create >/dev/null 2>&1; [ $? = 1 ]'
+
+# 17b. untag in the old folder after a remap keeps the link to the new one
+fresh
+dA="$("$JT" new untag a | tail -n1)"; dB="$("$JT" new untag b | tail -n1)"
+"$JT" link ABC-945 --folder "$dA" --source agent --evidence r17 >/dev/null 2>&1
+"$JT" remap ABC-945 "$dB" --reason moved >/dev/null 2>&1
+WORKITEM_DIR="$dA" "$JT" untag >/dev/null 2>&1; rc17=$?
+check "17 untag after remap: rc 0, old ticket line cleared" '[ "$rc17" = 0 ] && ! grep -q "^ticket:" "$dA/manifest.md"'
+check "17 untag after remap: new link kept" '[ "$("$JT" resolve ABC-945 --no-create 2>/dev/null | tail -n1)" = "$(workitem_realpath "$dB")" ]'
+"$JT" link ABC-946 --folder "$dA" --source agent --evidence r17 >/dev/null 2>&1
+WORKITEM_DIR="$dA" "$JT" untag >/dev/null 2>&1
+check "17 plain untag still drops the db link" '[ "$(dbq "select count(*) from folder_ref where ref=\"ABC-946\"")" = 0 ]'
 
 # 18. reindex: idempotent, adopts legacy dirs, does not re-add refs after remap/unlink
 fresh
@@ -300,5 +322,31 @@ if [ "$SYM" = 1 ]; then
   check "20 existing symlink untouched" '[ -L "$WORKITEM_BUGS_ROOT/ABC-971" ] && [ "$(readlink "$WORKITEM_BUGS_ROOT/ABC-971")" = "$other" ] && [ -z "$(ls "$other")" ]'
 fi
 
+# 21. done / reopen: only on command, reversible, history kept, README content untouched
+fresh; newws 21
+d21="$("$JT" new finish me | tail -n1)"
+"$JT" ABC-500 >/dev/null 2>&1
+today="$(date +%Y-%m-%d)"
+echo "Status: my own line" >>"$d21/README.md"
+cp "$d21/README.md" "$T/readme.before"
+"$JT" done 'race in A|B & \n "quoted"' >/dev/null
+check "21 done in manifest" 'grep -q "^done: $today$" "$d21/manifest.md"'
+check "21 README line under heading" '[ "$(sed -n 2p "$d21/README.md")" = "DONE $today: race in A|B & \\n \"quoted\"" ]'
+check "21 rest of README untouched" 'sed 2d "$d21/README.md" | cmp -s - "$T/readme.before"'
+check "21 list shows done" '"$TASKS" | grep "ABC-500" | grep -q "  done$"'
+"$JT" done second summary >/dev/null
+check "21 repeat keeps one line" '[ "$(grep -c "^DONE " "$d21/README.md")" = 1 ] && [ "$(grep -c "^done:" "$d21/manifest.md")" = 1 ]'
+r21="$("$TASKS" reopen "$(basename "$d21")" came back)"
+check "21 reopen by ID" '[ "$r21" = "$d21" ] && ! grep -q "^done:" "$d21/manifest.md" && [ "$(sed -n 2p "$d21/README.md")" = "REOPENED $today: came back" ]'
+check "21 history kept" 'grep -q "^- note .*: done: second summary$" "$d21/manifest.md" && grep -q "^- note .*: reopened: came back$" "$d21/manifest.md"'
+check "21 list no longer done" '! "$TASKS" | grep "ABC-500" | grep -q "  done$"'
+check "21 reopen when not done fails" '! "$JT" reopen >/dev/null 2>&1'
+mkdir -p "$WORKITEM_BUGS_ROOT/ABC-502"; echo x >"$WORKITEM_BUGS_ROOT/ABC-502/log.md"; touch -t 203001010000 "$WORKITEM_BUGS_ROOT/ABC-502/log.md"
+check "21 folder without manifest does not cut the list" '[ "$("$TASKS" | sed -n 1p | cut -d" " -f1)" = ABC-502 ] && "$TASKS" | grep "ABC-500" >/dev/null'
+check "21 folder without manifest can be shown" '"$TASKS" ABC-502 | grep "^sessions:" >/dev/null'
+mkdir -p "$WORKITEM_BUGS_ROOT/ABC-501"; echo "old notes" >"$WORKITEM_BUGS_ROOT/ABC-501/log.md"
+"$TASKS" done ABC-501 >/dev/null
+check "21 old bug folder without our files" 'grep -q "^DONE $today$" "$WORKITEM_BUGS_ROOT/ABC-501/README.md" && grep -q "^old notes$" "$WORKITEM_BUGS_ROOT/ABC-501/log.md"'
+check "21 unknown ID fails, creates nothing" '! "$TASKS" done ABC-999 >/dev/null 2>&1 && [ ! -e "$WORKITEM_BUGS_ROOT/ABC-999" ]'
 
 [ "$fails" = 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }
