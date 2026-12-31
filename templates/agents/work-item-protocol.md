@@ -1,16 +1,15 @@
-<!-- workenv:work-item-protocol v3 BEGIN -->
+<!-- workenv:work-item-protocol v4 BEGIN -->
 # Work item folders
 <!-- Installed by workplace_setup (modules/20-task-workspace.sh). Edit the repo copy and re-install; do not edit in place. -->
 
 Every ticket/task has one folder holding its full context and progress, so any fresh agent can resume in a few reads.
 
 ## Location
-- Bugs (keys starting with `{{TICKET_PREFIX}}`): `~/Documents/bugs/<ID>/`. These already exist and are actively maintained: never delete, rename or restructure existing files. If README.md/progress.md are missing, create them by summarising what is there; leave old files in place.
-- Everything else: `~/Documents/tasks/<ID>/`.
-- No Jira id yet: `~/Documents/tasks/<yyyy-mm-dd>-<short-slug>/`.
-- This workspace's folder is fixed for its life. A ticket arriving later never changes where you write: `jt <ID>` keeps the folder, records the ticket in manifest.md, links `<ID>` to it and renames the card. Never move or rename the folder.
-- Run `jt` yourself only when the user supplies a marker line. A marker line starts with `jr`, `jt`, `task`, or `bug`, followed by a Jira key or browse URL. To bind a fresh workspace directly to a ticket folder, include the marker in the first prompt. Other ticket references are context only.
-- Claude Code and Codex hooks act on marker lines automatically; the Pi extension only records sessions (not markers), so pi runs `jt <ID>` itself when it sees one (path on the last output line). `jt untag` removes the ticket.
+- The folder is what `jt resolve <ID>` prints. If `$WORKITEM_DIR` is set, that is your folder; work there. Never create task folders by hand for a ticket: run `jt resolve <ID>`. Legacy bug folders under `~/Documents/bugs/` are kept as-is and resolved automatically.
+- New folders: `~/Documents/tasks/<yyyy-mm-dd>-<slug>`, created by `jt new <words>` or by the cmux task workspace. Folders are never moved, renamed or deleted.
+- Infer the ticket subject from the user's request, conversation context, branch/worktree, and candidate IDs surfaced by hooks. When the subject is clear, run `jt <ID>` to link it and rename the task/card/header; do not require a marker line. Ask the user only when the subject is ambiguous. Keep context-only ticket references unlinked.
+- If evidence shows the work for <ID> lives in another folder (or the user asks), run `jt remap <ID> <folder|--to-current> --reason "..."`. It only edits the id->folder map (never moves files); announce it as `remapped <ID>: <old> -> <new> (<reason>)`. `jt history <ID>` shows the trail; remap back to undo. `jt unlink <ID>` removes a wrong link (`jt untag` is an alias).
+- Marker lines (`jt|task|bug <ID>`) remain an optional explicit override and are not required.
 
 ## Files
 - `README.md`: entry point. Rewrite in place, keep current, <= ~120 lines. Contents, in order:
@@ -37,4 +36,4 @@ Every ticket/task has one folder holding its full context and progress, so any f
 - Put findings and decisions in README.md when they are made, not at the end.
 - One writer: when orchestrating subagents, the orchestrator writes the folder; subagents report back.
 - Keep entries short: facts, file:line, commands, results. No transcripts.
-<!-- workenv:work-item-protocol v3 END -->
+<!-- workenv:work-item-protocol v4 END -->

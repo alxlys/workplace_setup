@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# UserPromptSubmit hook (Claude Code / Codex CLI): tag the cmux workspace only from an explicit marker line
-# in the prompt (`jt|task|bug <ID>` at line start, via jt; unbound cmux workspaces get a slug folder) and point the agent at the work-item folder once per session. Never blocks the prompt.
+# UserPromptSubmit hook (Claude Code / Codex CLI): tag only from an explicit marker line
+# in the prompt (`jt|task|bug <ID>` at line start, via jt); unbound cmux workspaces get a summary-titled slug folder.
+# Point the agent at the work-item folder once per session. Never blocks the prompt.
 #   prompt-submit.sh --agent claude|codex   (hook JSON on stdin; plain stdout is added as context)
 # Both agents send {session_id, cwd, prompt, ...} on stdin.
 # Without jq it cannot record anything: one line on stderr, then exit 0 (the prompt is not blocked).
@@ -24,26 +25,41 @@ ROOT="$(cd -P "$(dirname "$_src")/.." && pwd)" || exit 0
 # Returns 1 when there is nothing to do. Run under the per-workspace lock.
 resolve() {
   local prompt="$1" id out base
+  DIR=""
   if id="$(workitem_marker_ticket "$prompt")"; then
-    # Explicit marker line (jt|task|bug <ID>): same as running `jt <ID>` by hand, even if already ticketed.
+    # Explicit marker line (jt|task|bug <ID>): the only thing that links (source=marker, done by `jt <ID>`).
     out="$("$ROOT/bin/jt" "$id" 2>/dev/null)" || return 1
     DIR="$(printf '%s\n' "$out" | tail -n1)"
+  elif [ -n "${WORKITEM_DIR:-}" ] && [ -d "$WORKITEM_DIR" ]; then
+    DIR="$WORKITEM_DIR"
   elif DIR="$(workitem_current)" && [ -n "$DIR" ]; then
     if [ ! -d "$DIR" ]; then
-      # Worktree/dir named after a ticket but no work item yet: create, bind and tag it.
+      # Worktree/dir named after a ticket: look the folder up (read-only), never create one.
       base="$(basename "$DIR")"
       workitem_is_ticket "$base" || return 1
-      out="$("$ROOT/bin/jt" "$base" 2>/dev/null)" || return 1
+      out="$("$ROOT/bin/jt" resolve "$base" 2>/dev/null)" || return 1
       DIR="$(printf '%s\n' "$out" | tail -n1)"
     fi
   elif [ -n "${CMUX_WORKSPACE_ID:-}" ]; then
-    # Unbound cmux workspace, no marker: bind a slug folder so early investigations have a home.
-    out="$("$ROOT/bin/jt" new "$(workitem_auto_title)" 2>/dev/null)" || return 1
-    DIR="$(printf '%s\n' "$out" | tail -n1)"
+    : # unbound cmux workspace: a slug folder is created below unless the prompt names a ticket
   else
     return 1
   fi
+  if [ -z "$DIR" ]; then
+    # Unbound cmux workspace, no marker, no ticket in the prompt: bind a slug folder titled by a summary of the prompt.
+    out="$("$ROOT/bin/jt" new "$(workitem_summary_title "$prompt")" 2>/dev/null)" || return 1
+    DIR="$(printf '%s\n' "$out" | tail -n1)"
+  fi
   return 0
+}
+
+# hint PROMPT: context-only list of ticket-shaped ids in the prompt (WORKITEM_HINT_IDS, default 1). Never links.
+hint() {
+  local ids
+  [ "${WORKITEM_HINT_IDS:-1}" = 1 ] || return 0
+  ids="$(workitem_find_tickets "$1" | paste -sd, - | sed 's/,/, /g')" || return 0
+  [ -n "$ids" ] || return 0
+  printf "Candidate ticket ids: %s. Use conversation context and the request to identify the subject; if clear, run 'jt <ID>' to attach/rename. Ask only if ambiguous; keep context-only ids unlinked.\n" "$ids"
 }
 
 main() {
@@ -73,10 +89,12 @@ main() {
 
   if [ -n "$sid" ]; then
     marker="$XDG_STATE_HOME/workenv/sessions/$agent-$(printf '%s' "$sid" | tr -c 'A-Za-z0-9._-' '_')"
-    [ -e "$marker" ] && return 0
+    if [ -e "$marker" ]; then hint "$prompt"; return 0; fi
     mkdir -p "$(dirname "$marker")" && : >"$marker"
   fi
-  printf 'Work item folder: %s — read README.md and progress.md there and keep them current (work-item protocol).\n' "$dir"
+  printf "Work item folder: %s - read README.md and progress.md there; resolve other ids with 'jt resolve <ID>'.\n" "$dir"
+  printf "To rename the task/card/header, run 'jt rename \"<short title>\"' (or 'jt <JIRA-ID>' to attach a ticket) instead of editing files by hand.\n"
+  hint "$prompt"
 }
 
 main "$@" || true

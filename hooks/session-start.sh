@@ -41,7 +41,8 @@ main() {
   marker="$XDG_STATE_HOME/workenv/sessions/$agent-$(printf '%s' "$sid" | tr -c 'A-Za-z0-9._-' '_')"
   if [ ! -e "$marker" ]; then
     mkdir -p "$(dirname "$marker")" && : >"$marker"
-    printf 'Work item folder: %s — read README.md and progress.md there and keep them current (work-item protocol).\n' "$dir"
+    printf "Work item folder: %s - read README.md and progress.md there; resolve other ids with 'jt resolve <ID>'.\n" "$dir"
+    printf "To rename the task/card/header, run 'jt rename \"<short title>\"' (or 'jt <JIRA-ID>' to attach a ticket) instead of editing files by hand.\n"
   fi
 }
 
