@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # jt: bind the current cmux workspace to a ticket work item (folder of docs agents keep updated).
-#   jt <TICKET|slug> [title...]   ensure folder, bind workspace, tag it in cmux
-#   jt new <short words...>       start a dated slug item before a ticket exists
-#   jt untag                      drop the ticket from this workspace (folder stays; card reverts to its title)
-# A ticket given to a workspace bound to a slug folder keeps that folder: it is tagged in manifest.md
-# and aliased as tasks/<ID> (or bugs/<ID>) -> the folder; only the sidebar card is renamed.
-# A workspace keeps its FIRST folder for life: once bound, jt <slug> [title] and jt new <words> never create
-# a folder or rebind; they only rename the card ("<ticket> <words>" if the folder is tagged, else the words).
-# Prints the work item folder on the last line.
+#   jt <TICKET|slug> [title...]   resolve folder, link ticket (source=marker), bind workspace, tag it in cmux
+#   jt new <short words...>       start a dated slug folder before a ticket exists (bound to this workspace)
+#   jt resolve <ID> [--no-create] [--title T]   print the folder for ID (db, legacy probe, else create)
+#   jt link <ID> [--folder DIR|current] [--source agent|marker|branch|user-request] --evidence WHY [--related]
+#   jt remap <ID> <DIR>|--to-current --reason WHY   move ID's primary link (db only, nothing on disk moves)
+#   jt unlink <ID> [--reason WHY]   drop ID's link; jt untag = unlink the current folder's ticket
+#   jt history <ID>               link/remap/unlink log, newest first;  jt reindex [--dry-run]  adopt old folders
+#   jt rename <title...>          set this workitem's title and card label ("<ID> <title>" when linked); folder never moves
+# stdout = the value (folder path); stderr = one-line announcements. DB trouble only warns.
 set -euo pipefail
 
 _src="${BASH_SOURCE[0]}"
@@ -21,7 +22,7 @@ BIN_DIR="$(cd -P "$(dirname "$_src")" && pwd)"
 . "$BIN_DIR/../lib/workitem.sh"
 
 usage() {
-  sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//' >&2
+  sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//' >&2
   exit "${1:-2}"
 }
 die() { echo "jt: $*" >&2; exit 1; }
@@ -83,52 +84,207 @@ jt_keep() {
 [ $# -ge 1 ] || usage 2
 case "$1" in -h|--help) usage 0 ;; esac
 
-if [ "$1" = untag ]; then
-  cur="$(workitem_current)" && [ -d "$cur" ] || die "no work item bound to this workspace"
-  workitem_untag "$cur"
-  jt_cmux rename "$(workitem_title "$cur")"
-  jt_cmux unstatus
-  printf '%s\n' "$cur"
+# jt_id ARG: normalise a ticket-like ARG (find_ticket) else keep it; reject path-ish ids.
+jt_id() {
+  local a="$1" r
+  if r="$(workitem_find_ticket "$a")"; then a="$r"; fi
+  case "$a" in */*|.*|"") die "invalid id: $a" ;; esac
+  printf '%s\n' "$a"
+}
+
+cmd="$1"
+case "$cmd" in
+  resolve)
+    shift
+    rid=""; rtitle=""; rnc=""; rwords=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --no-create) rnc="--no-create" ;;
+        --title) [ $# -ge 2 ] || die "--title needs a value"; rtitle="$2"; shift ;;
+        -*) die "resolve: unknown option $1" ;;
+        *) if [ -z "$rid" ]; then rid="$1"; else rwords="${rwords:+$rwords }$1"; fi ;;
+      esac
+      shift
+    done
+    [ -n "$rid" ] || die "usage: jt resolve <ID> [--no-create] [--title T]"
+    [ -n "$rtitle" ] || rtitle="$rwords"
+    rid="$(jt_id "$rid")"
+    rrepo="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+    set -- "$rid"
+    [ -z "$rnc" ] || set -- "$@" --no-create
+    [ -z "$rtitle" ] || set -- "$@" --title "$rtitle"
+    [ -z "$rrepo" ] || set -- "$@" --repo "$rrepo"
+    rc=0; out="$(workitem_resolve "$@")" || rc=$?
+    [ "$rc" = 0 ] || exit "$rc"
+    printf '%s\n' "$out"
+    exit 0 ;;
+
+  link)
+    shift
+    lid=""; lfolder=""; lsrc=agent; lev=""; lrel=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --folder) [ $# -ge 2 ] || die "--folder needs a value"; lfolder="$2"; shift ;;
+        --source) [ $# -ge 2 ] || die "--source needs a value"; lsrc="$2"; shift ;;
+        --evidence) [ $# -ge 2 ] || die "--evidence needs a value"; lev="$2"; shift ;;
+        --related) lrel=related ;;
+        -*) die "link: unknown option $1" ;;
+        *) [ -z "$lid" ] || die "link: unexpected argument $1"; lid="$1" ;;
+      esac
+      shift
+    done
+    [ -n "$lid" ] || { echo "usage: jt link <ID> [--folder DIR|current] [--source S] --evidence WHY [--related]" >&2; exit 2; }
+    if [ -z "$lev" ] && [ "$lsrc" != marker ]; then
+      echo "jt: link requires --evidence \"<why this ticket belongs to this folder>\"" >&2; exit 2
+    fi
+    lid="$(jt_id "$lid")"
+    case "$lfolder" in
+      "") if [ -n "${WORKITEM_DIR:-}" ] && [ -d "$WORKITEM_DIR" ]; then ldir="$WORKITEM_DIR"
+          elif ldir="$(workitem_current 2>/dev/null)" && [ -d "$ldir" ]; then :
+          else
+            lrepo="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+            ldir="$(workitem_resolve "$lid" ${lrepo:+--repo "$lrepo"})" || die "cannot resolve a folder for $lid"
+          fi ;;
+      current) ldir="$(workitem_current 2>/dev/null)" && [ -d "$ldir" ] || die "no work item bound to this workspace" ;;
+      *) ldir="$lfolder" ;;
+    esac
+    [ -d "$ldir" ] || die "not a directory: $ldir"
+    rc=0; out="$(workitem_link "$lid" "$ldir" "$lsrc" "$lev" $lrel)" || rc=$?
+    [ "$rc" = 0 ] || exit "$rc"
+    printf '%s\n' "$out"
+    exit 0 ;;
+
+  remap)
+    shift
+    mid=""; mdir=""; mreason=""; mcur=0
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --reason) [ $# -ge 2 ] || die "--reason needs a value"; mreason="$2"; shift ;;
+        --to-current) mcur=1 ;;
+        -*) die "remap: unknown option $1" ;;
+        *) if [ -z "$mid" ]; then mid="$1"; elif [ -z "$mdir" ]; then mdir="$1"; else die "remap: unexpected argument $1"; fi ;;
+      esac
+      shift
+    done
+    if [ -z "$mid" ] || { [ -z "$mdir" ] && [ "$mcur" = 0 ]; }; then
+      echo "usage: jt remap <ID> <folder>|--to-current --reason \"<why>\"" >&2; exit 2
+    fi
+    if [ -z "$mreason" ]; then echo "jt: remap requires --reason \"<why>\"" >&2; exit 2; fi
+    mid="$(jt_id "$mid")"
+    if [ "$mcur" = 1 ] && [ -z "$mdir" ]; then
+      mdir="$(workitem_current 2>/dev/null)" && [ -d "$mdir" ] || die "no work item bound to this workspace"
+    fi
+    rc=0; out="$(workitem_remap "$mid" "$mdir" "$mreason")" || rc=$?
+    [ "$rc" = 0 ] || exit "$rc"
+    [ -z "$out" ] || printf '%s\n' "$out"
+    exit 0 ;;
+
+  unlink)
+    shift
+    uid=""; ureason=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --reason) [ $# -ge 2 ] || die "--reason needs a value"; ureason="$2"; shift ;;
+        -*) die "unlink: unknown option $1" ;;
+        *) [ -z "$uid" ] || die "unlink: unexpected argument $1"; uid="$1" ;;
+      esac
+      shift
+    done
+    [ -n "$uid" ] || { echo "usage: jt unlink <ID> [--reason WHY]" >&2; exit 2; }
+    uid="$(jt_id "$uid")"
+    rc=0; workitem_unlink "$uid" "$ureason" || rc=$?
+    exit "$rc" ;;
+
+  history)
+    [ $# -ge 2 ] || { echo "usage: jt history <ID>" >&2; exit 2; }
+    workitem_history "$(jt_id "$2")" || exit $?
+    exit 0 ;;
+
+  reindex)
+    shift
+    workitem_reindex "$@" || exit $?
+    exit 0 ;;
+
+  untag)
+    cur="$(workitem_current 2>/dev/null)" && [ -d "$cur" ] || die "no work item bound to this workspace"
+    t="$(workitem_manifest_get "$cur" ticket)"
+    [ -n "$t" ] || die "no ticket recorded for $cur"
+    rc=0; workitem_unlink "$t" "untag" || rc=$?
+    # unlink only clears the manifest when the db had a row; make sure the manifest is clean either way
+    workitem_untag "$cur" || true
+    jt_cmux rename "$(workitem_title "$cur")"
+    jt_cmux unstatus
+    printf '%s\n' "$cur"
+    exit 0 ;;
+
+  rename)
+    shift
+    [ $# -ge 1 ] || die "usage: jt rename <title...>"
+    rtitle="$*"
+    cur="$(workitem_current 2>/dev/null)" && [ -d "$cur" ] || die "no work item bound to this workspace"
+    workitem_set_title "$cur" "$rtitle" || die "cannot write title in $cur/manifest.md"
+    t="$(workitem_manifest_get "$cur" ticket)"
+    if [ -n "$t" ]; then label="$t $rtitle"; else label="$rtitle"; fi
+    jt_cmux rename "$label"
+    printf '%s\n' "$label"
+    exit 0 ;;
+
+  new)
+    shift
+    [ $# -ge 1 ] || die "usage: jt new <short words...>"
+    title="$*"
+    dir="$(workitem_new "$@")" || die "cannot create folder for: $title"
+    workitem_bind "$dir"
+    jt_cmux rename "$title"
+    printf '%s\n' "$dir"
+    exit 0 ;;
+esac
+
+# jt <TICKET|slug> [title...]
+arg="$1"; shift
+title="$*"
+id="$(jt_id "$arg")"
+cur="$(workitem_current 2>/dev/null || true)"
+repo="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+
+if ! workitem_is_ticket "$id"; then
+  # Slug: a workspace that already has a folder keeps it and only renames the card.
+  if [ -n "$cur" ] && [ -d "$cur" ]; then jt_keep "$id${title:+ $title}"; fi
+  dir="$(workitem_resolve "$id" ${title:+--title "$title"} ${repo:+--repo "$repo"})" || die "cannot resolve a folder for $id"
+  workitem_bind "$dir"
+  jt_cmux rename "$id${title:+ $title}"
+  printf '%s\n' "$dir"
   exit 0
 fi
 
-if [ "$1" = new ]; then
-  shift
-  [ $# -ge 1 ] || die "usage: jt new <short words...>"
-  title="$*"
-  cur="$(workitem_current 2>/dev/null || true)"
-  if [ -n "$cur" ] && [ -d "$cur" ]; then jt_keep "$title"; fi
-  id="$(workitem_slug "$title")"
-  # Never share a folder with another workspace: add -2, -3, ...
-  base_id="$id"; n=1
-  while [ -e "$(workitem_dir "$id")" ] && [ "$(workitem_realpath "$(workitem_dir "$id")")" != "$(workitem_realpath "$cur")" ]; do
-    n=$((n + 1)); id="$base_id-$n"
-  done
-else
-  arg="$1"; shift
-  title="$*"
-  if id="$(workitem_find_ticket "$arg")"; then :; else id="$arg"; fi
-  case "$id" in */*|.*|"") die "invalid id: $id" ;; esac
-  if ! workitem_is_ticket "$id"; then
-    cur="$(workitem_current 2>/dev/null || true)"
-    if [ -n "$cur" ] && [ -d "$cur" ]; then jt_keep "$id${title:+ $title}"; fi
+# Ticket (marker): link to the workspace's bound folder when there is one, else to the resolved folder.
+dir=""
+if [ -n "$cur" ] && [ -d "$cur" ]; then
+  rc=0; out="$(workitem_link "$id" "$cur" marker "jt $id" 2>/dev/null)" || rc=$?
+  if [ "$rc" = 0 ] && [ -n "$out" ]; then
+    dir="$out"
+    echo "jt: linked $id -> $dir (source=marker: jt $id)" >&2
   fi
 fi
-
-repo="$(git rev-parse --show-toplevel 2>/dev/null || true)"
-bound=""
-if workitem_is_ticket "$id" && cur="$(workitem_current)" && [ -d "$cur" ] &&
-   [ "$(workitem_realpath "$cur")" != "$(workitem_realpath "$(workitem_dir "$id")")" ]; then
-  bound="$cur"
+if [ -z "$dir" ]; then
+  dir="$(workitem_resolve "$id" ${title:+--title "$title"} ${repo:+--repo "$repo"})" || die "cannot resolve a folder for $id"
+  rc=0; workitem_link "$id" "$dir" marker "jt $id" >/dev/null || rc=$?
+  [ "$rc" -le 1 ] || true
 fi
-
-if [ -n "$bound" ]; then
-  # Workspace already has a folder: never move it; record the ticket and alias it.
-  dir="$bound"
-  workitem_tag "$dir" "$id"
-  [ -n "$title" ] || title="$(workitem_title "$dir")"
+# Title: an explicit or manifest title that is not just the id is kept. A missing or id-only title becomes the
+# Jira summary (also stored in the manifest); if that lookup fails the label is the bare id, never "ID ID".
+il="$(printf '%s' "$id" | tr '[:upper:]' '[:lower:]')"
+if [ -n "$title" ]; then tl="$title"; else tl="$(workitem_title "$dir")"; fi
+tl_lc="$(printf '%s' "$tl" | tr '[:upper:]' '[:lower:]')"
+if [ -z "$tl_lc" ] || [ "$tl_lc" = "$il" ] || [ "$tl_lc" = "${il//-/ }" ]; then
+  if summary="$(workitem_jira_summary "$id")"; then
+    title="$summary"
+    workitem_set_title "$dir" "$title" || true
+  else
+    title=""
+  fi
 else
-  dir="$(workitem_ensure "$id" "$title" "$repo")"
+  title="$tl"
 fi
 workitem_bind "$dir"
 

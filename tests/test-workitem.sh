@@ -26,32 +26,30 @@ bad()  { echo "FAIL: $1"; fails=$((fails + 1)); }
 check() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
 newws() { export CMUX_WORKSPACE_ID="ws-$1"; : >"$CMUX_LOG"; }
 
-# 1. jt new -> jt ABC-123 keeps folder, tags manifest, aliases, renames card
+# 1. jt new -> jt ABC-123 keeps folder, tags manifest (no alias symlink), renames card
 newws 1
 slug_dir="$("$JT" new fix login crash | tail -n1)"
 out="$("$JT" ABC-123 2>/dev/null | tail -n1)"
 check "1 folder unchanged" '[ "$out" = "$slug_dir" ] && [ -d "$slug_dir" ]'
 check "1 manifest ticket" 'grep -q "^ticket: ABC-123$" "$slug_dir/manifest.md"'
-[ "$SYM" = 1 ] && check "1 alias symlink" '[ -L "$WORKITEM_BUGS_ROOT/ABC-123" ] && [ "$(cd -P "$WORKITEM_BUGS_ROOT/ABC-123" && pwd)" = "$(cd -P "$slug_dir" && pwd)" ]'
+check "1 no alias symlink" '[ ! -e "$WORKITEM_BUGS_ROOT/ABC-123" ] && [ ! -L "$WORKITEM_BUGS_ROOT/ABC-123" ]'
 check "1 card renamed" 'grep -q "ABC-123 fix login crash" "$CMUX_LOG"'
 check "1 no second folder" '[ "$(ls "$WORKITEM_TASKS_ROOT" | wc -l | tr -d " ")" = 1 ]'
 check "1 binding kept" '[ "$(head -n1 "$XDG_STATE_HOME/workenv/workspaces/ws-1")" = "$slug_dir" ]'
 
-# 2. non-prefixed id alias lands under tasks/, prefixed under bugs/ (covered above)
+# 2. non-prefixed id: no alias symlink anywhere, explicit title used
 newws 2
 d2="$("$JT" new other work | tail -n1)"
 "$JT" XYZ-9 "Custom title" >/dev/null 2>&1
-[ "$SYM" = 1 ] && check "2 task alias under tasks/" '[ -L "$WORKITEM_TASKS_ROOT/XYZ-9" ]'
+check "2 no alias under tasks/" '[ ! -e "$WORKITEM_TASKS_ROOT/XYZ-9" ] && [ ! -L "$WORKITEM_TASKS_ROOT/XYZ-9" ]'
 check "2 explicit title used" 'grep -q "XYZ-9 Custom title" "$CMUX_LOG"'
 
-# 3. alias path already a real dir: warn, no clobber, binding unchanged
+# 3. a real legacy dir at bugs/<ID> is never clobbered or replaced by a symlink
 newws 3
 d3="$("$JT" new third thing | tail -n1)"
 mkdir -p "$WORKITEM_BUGS_ROOT/ABC-777"; echo keep >"$WORKITEM_BUGS_ROOT/ABC-777/f"
-err="$("$JT" ABC-777 2>&1 >/dev/null)"
-check "3 warning printed" 'printf "%s" "$err" | grep -q "already exists"'
+"$JT" ABC-777 >/dev/null 2>&1
 check "3 no clobber" '[ ! -L "$WORKITEM_BUGS_ROOT/ABC-777" ] && [ -f "$WORKITEM_BUGS_ROOT/ABC-777/f" ]'
-check "3 binding unchanged" '[ "$(head -n1 "$XDG_STATE_HOME/workenv/workspaces/ws-3")" = "$d3" ]'
 
 # 4. prompt hook: unbound workspace, no ticket -> folder created and bound
 if command -v jq >/dev/null 2>&1; then
@@ -98,7 +96,7 @@ d7="$("$JT" ABC-1 first | tail -n1)"
 out7="$("$JT" ABC-2 2>/dev/null | tail -n1)"
 check "7 binding kept" '[ "$out7" = "$d7" ] && [ "$(head -n1 "$XDG_STATE_HOME/workenv/workspaces/ws-7")" = "$d7" ]'
 check "7 manifest updated with note" 'grep -q "^ticket: ABC-2$" "$d7/manifest.md" && grep -q "ticket changed ABC-1 -> ABC-2" "$d7/manifest.md"'
-check "7 no ABC-2 folder" '[ "$SYM" = 0 ] || [ "$(workitem_realpath "$WORKITEM_BUGS_ROOT/ABC-2")" = "$(workitem_realpath "$d7")" ]'
+check "7 no ABC-2 alias or folder" '[ ! -e "$WORKITEM_BUGS_ROOT/ABC-2" ] && [ ! -e "$WORKITEM_TASKS_ROOT/ABC-2" ]'
 check "7 card renamed" 'grep -q "ABC-2 first" "$CMUX_LOG"'
 
 # 8. lock: second taker fails while held, succeeds after release; atomic bind leaves no temp files
@@ -144,7 +142,7 @@ d11="$("$JT" new untag demo | tail -n1)"
 check "11 ticket line removed" '! grep -q "^ticket:" "$d11/manifest.md" && grep -q "ticket removed (was ABC-300)" "$d11/manifest.md"'
 check "11 folder and binding kept" '[ -d "$d11" ] && [ "$(head -n1 "$XDG_STATE_HOME/workenv/workspaces/ws-11")" = "$d11" ]'
 check "11 card reset to title" 'grep -q "^rename-workspace untag demo$" "$CMUX_LOG"'
-check "11 alias gone (symlink only)" '[ "$SYM" = 0 ] || [ ! -e "$WORKITEM_BUGS_ROOT/ABC-300" ]'
+check "11 no alias ever created" '[ ! -e "$WORKITEM_BUGS_ROOT/ABC-300" ]'
 check "11 real dir alias not removed" 'mkdir -p "$WORKITEM_BUGS_ROOT/ABC-301" && "$JT" ABC-301 >/dev/null 2>&1; "$JT" untag >/dev/null 2>&1; [ -d "$WORKITEM_BUGS_ROOT/ABC-301" ]'
 # 12. bound workspace never gets a new folder or rebind from jt <slug> / jt new
 newws 12
@@ -163,5 +161,135 @@ check "12 slug card renamed" 'grep -q "^rename-workspace my-slug Some title$" "$
 "$JT" ABC-400 >/dev/null 2>&1; : >"$CMUX_LOG"
 "$JT" new newer words >/dev/null 2>&1
 check "12 tagged folder: card gets ticket" 'grep -q "^rename-workspace ABC-400 newer words$" "$CMUX_LOG" && grep -q "^ticket: ABC-400$" "$d12/manifest.md" && ! grep -q set-status "$CMUX_LOG"'
+
+# ---- db-backed resolve / link / remap / unlink / history / reindex (isolated roots per case) ----
+unset CMUX_WORKSPACE_ID WORKITEM_DIR
+nfresh=0
+fresh() {
+  nfresh=$((nfresh + 1)); D="$T/db$nfresh"
+  export WORKITEM_DB="$D/state/workitems.db" WORKITEM_TASKS_ROOT="$D/tasks" WORKITEM_BUGS_ROOT="$D/bugs"
+  mkdir -p "$D/state" "$WORKITEM_TASKS_ROOT" "$WORKITEM_BUGS_ROOT"
+}
+dbq() { sqlite3 "$WORKITEM_DB" "$1"; }
+flist() { (cd "$WORKITEM_TASKS_ROOT" && find . -type f | sort); }
+if command -v sqlite3 >/dev/null 2>&1; then
+
+# 13. resolve order: env > state file (bound folder) > db > legacy probe > create
+fresh
+r13="$("$JT" resolve ABC-901 2>/dev/null | tail -n1)"
+check "13 create under tasks/" '[ -d "$r13" ] && case "$r13" in "$WORKITEM_TASKS_ROOT"/*) true ;; *) false ;; esac && [ -z "$(ls "$WORKITEM_BUGS_ROOT")" ]'
+check "13 create is stable" '[ "$("$JT" resolve ABC-901 2>/dev/null | tail -n1)" = "$r13" ] && [ "$(ls "$WORKITEM_TASKS_ROOT" | wc -l | tr -d " ")" = 1 ]'
+mkdir -p "$WORKITEM_BUGS_ROOT/ABC-902"
+check "13 legacy probe" '[ "$("$JT" resolve ABC-902 2>/dev/null | tail -n1)" = "$(workitem_realpath "$WORKITEM_BUGS_ROOT/ABC-902")" ]'
+check "13 legacy backfilled legacy=1" '[ "$(dbq "select f.legacy from folder_ref r join folder f on f.id=r.folder_id where r.ref=\"ABC-902\"")" = 1 ]'
+check "13 --no-create: empty, rc 1" 'o="$("$JT" resolve ABC-903 --no-create 2>/dev/null)"; rc=$?; [ -z "$o" ] && [ "$rc" = 1 ] && [ -z "$(ls "$WORKITEM_TASKS_ROOT" | grep -i abc-903)" ]'
+# db hit beats legacy probe
+dA="$("$JT" new res db a | tail -n1)"; mkdir -p "$WORKITEM_BUGS_ROOT/ABC-904"
+"$JT" link ABC-904 --folder "$dA" --source agent --evidence t13 >/dev/null 2>&1
+check "13 db beats legacy" '[ "$("$JT" resolve ABC-904 2>/dev/null | tail -n1)" = "$(workitem_realpath "$dA")" ]'
+# state file (bound folder whose manifest ticket matches) beats db
+dB="$("$JT" new res db b | tail -n1)"; workitem_tag "$dB" ABC-904
+newws 13; workitem_bind "$dB"
+check "13 bound folder beats db" '[ "$("$JT" resolve ABC-904 2>/dev/null | tail -n1)" = "$dB" ]'
+# env beats everything
+dE="$("$JT" new res env | tail -n1)"
+check "13 WORKITEM_DIR beats all" '[ "$(WORKITEM_DIR="$dE" "$JT" resolve ABC-904 2>/dev/null | tail -n1)" = "$dE" ]'
+unset CMUX_WORKSPACE_ID
+
+# 14. two folders for one ref: warns, still prints one folder
+fresh
+dA="$("$JT" new two a | tail -n1)"; dB="$("$JT" new two b | tail -n1)"
+"$JT" link ABC-910 --folder "$dA" --source agent --evidence first >/dev/null 2>&1
+workitem_db_ref_add ABC-910 "$dB" primary 1 agent second
+w14="$("$JT" resolve ABC-910 2>&1 >"$T/o14")"
+check "14 ambiguity warns" 'printf "%s" "$w14" | grep -q "maps to 2 folders"'
+check "14 still resolves to one existing folder" '[ "$(wc -l <"$T/o14" | tr -d " ")" = 1 ] && [ -d "$(cat "$T/o14")" ]'
+
+# 15. link: second primary refused (rc 1); related allowed; announces on stderr
+fresh
+dA="$("$JT" new link a | tail -n1)"; dB="$("$JT" new link b | tail -n1)"
+e15="$("$JT" link ABC-920 --folder "$dA" --source agent --evidence why 2>&1 >/dev/null)"
+check "15 link announces" 'printf "%s" "$e15" | grep -q "^jt: linked ABC-920 -> "'
+check "15 link writes manifest ticket, no symlink" 'grep -q "^ticket: ABC-920$" "$dA/manifest.md" && [ -z "$(find "$WORKITEM_TASKS_ROOT" "$WORKITEM_BUGS_ROOT" -type l)" ]'
+e15="$("$JT" link ABC-920 --folder "$dB" --source agent --evidence again 2>&1 >/dev/null)"; rc15=$?
+check "15 second primary refused" '[ "$rc15" = 1 ] && printf "%s" "$e15" | grep -q "already maps to" && [ "$(dbq "select count(*) from folder_ref where ref=\"ABC-920\"")" = 1 ]'
+"$JT" link ABC-920 --folder "$dB" --related --source agent --evidence rel >/dev/null 2>&1
+check "15 related link allowed" '[ "$(dbq "select count(*) from folder_ref where ref=\"ABC-920\" and is_primary=0")" = 1 ]'
+check "15 link history row" '[ "$(dbq "select count(*) from ref_history where ref=\"ABC-920\" and action=\"link\"")" = 2 ]'
+
+# 16. remap: reason mandatory, history row, files untouched, undo is another remap
+fresh
+dA="$("$JT" new remap a | tail -n1)"; dB="$("$JT" new remap b | tail -n1)"
+"$JT" link ABC-930 --folder "$dA" --source agent --evidence r16 >/dev/null 2>&1
+before="$(flist)"
+"$JT" remap ABC-930 "$dB" >/dev/null 2>&1; rc16=$?
+check "16 remap without reason rc 2" '[ "$rc16" = 2 ] && [ "$(dbq "select count(*) from ref_history where ref=\"ABC-930\" and action=\"remap\"")" = 0 ]'
+e16="$("$JT" remap ABC-930 "$dB" --reason "wrong folder" 2>&1 >/dev/null)"
+check "16 remap announces" 'printf "%s" "$e16" | grep -q "^jt: remapped ABC-930: .* -> .* (reason: wrong folder)"'
+check "16 remap moved primary" '[ "$("$JT" resolve ABC-930 2>/dev/null | tail -n1)" = "$(workitem_realpath "$dB")" ]'
+check "16 remap history row" '[ "$(dbq "select count(*) from ref_history where ref=\"ABC-930\" and action=\"remap\" and reason=\"wrong folder\"")" = 1 ]'
+check "16 history shows 2 rows" '[ "$("$JT" history ABC-930 2>/dev/null | grep -c "| link |\|| remap |")" = 2 ]'
+check "16 file listing identical" '[ "$(flist)" = "$before" ]'
+"$JT" remap ABC-930 "$dA" --reason undo >/dev/null 2>&1
+check "16 remap back restores" '[ "$("$JT" resolve ABC-930 2>/dev/null | tail -n1)" = "$(workitem_realpath "$dA")" ] && [ "$(flist)" = "$before" ]'
+
+# 17. unlink: row removed, history row, ticket line cleared, folder kept
+fresh
+dA="$("$JT" new unlink a | tail -n1)"
+"$JT" link ABC-940 --folder "$dA" --source agent --evidence r17 >/dev/null 2>&1
+e17="$("$JT" unlink ABC-940 --reason "not it" 2>&1 >/dev/null)"
+check "17 unlink announces" 'printf "%s" "$e17" | grep -q "^jt: unlinked ABC-940"'
+check "17 db row gone, folder kept" '[ "$(dbq "select count(*) from folder_ref where ref=\"ABC-940\"")" = 0 ] && [ -d "$dA" ]'
+check "17 ticket line cleared" '! grep -q "^ticket: ABC-940$" "$dA/manifest.md"'
+check "17 unlink history row" '[ "$(dbq "select count(*) from ref_history where ref=\"ABC-940\" and action=\"unlink\"")" = 1 ]'
+check "17 resolve --no-create rc 1 after unlink" '"$JT" resolve ABC-940 --no-create >/dev/null 2>&1; [ $? = 1 ]'
+
+# 18. reindex: idempotent, adopts legacy dirs, does not re-add refs after remap/unlink
+fresh
+mkdir -p "$WORKITEM_BUGS_ROOT/ABC-950" "$WORKITEM_TASKS_ROOT/2026-01-01-old"
+printf '# Manifest: old\nkind: task\nticket: ABC-951\n' >"$WORKITEM_TASKS_ROOT/2026-01-01-old/manifest.md"
+"$JT" reindex >/dev/null 2>&1
+n1="$(dbq "select count(*) from folder")/$(dbq "select count(*) from folder_ref")"
+last="$("$JT" reindex 2>/dev/null | tail -n1)"
+n2="$(dbq "select count(*) from folder")/$(dbq "select count(*) from folder_ref")"
+check "18 reindex adopted dirs and refs" '[ "$n1" = 2/2 ]'
+check "18 reindex idempotent" '[ "$n1" = "$n2" ] && printf "%s" "$last" | grep -q "^reindex: 0 folders, 0 refs"'
+check "18 dry-run writes nothing" 'mkdir "$WORKITEM_BUGS_ROOT/ABC-952"; "$JT" reindex --dry-run 2>/dev/null | grep -q "would add"; [ "$(dbq "select count(*) from folder")" = 2 ]'
+rm -rf "$WORKITEM_BUGS_ROOT/ABC-952"
+dA="$WORKITEM_TASKS_ROOT/2026-01-01-old"; dB="$("$JT" new reidx b | tail -n1)"
+"$JT" remap ABC-951 "$dB" --reason moved >/dev/null 2>&1
+"$JT" reindex >/dev/null 2>&1
+check "18 reindex skips ref after remap" '[ "$(dbq "select count(*) from folder_ref where ref=\"ABC-951\"")" = 1 ] && [ "$("$JT" resolve ABC-951 2>/dev/null | tail -n1)" = "$(workitem_realpath "$dB")" ]'
+"$JT" unlink ABC-950 --reason gone >/dev/null 2>&1
+"$JT" reindex >/dev/null 2>&1
+check "18 reindex skips ref after unlink" '[ "$(dbq "select count(*) from folder_ref where ref=\"ABC-950\"")" = 0 ]'
+else
+  echo "SKIP: 13-18 db cases (sqlite3 not installed)"
+fi
+
+# 19. sqlite3 absent (PATH stripped): jt resolve exits 0 with a warning and still yields a folder
+fresh
+mkdir -p "$T/nosql"
+for c in env bash sh sed grep awk date mkdir cat head tail tr sort ls rm mv cp mktemp basename dirname readlink find wc uniq cut printf touch ln chmod id uname jq cmux sleep rmdir expr; do
+  p="$(command -v "$c" 2>/dev/null)"; [ -n "$p" ] && [ ! -e "$T/nosql/$c" ] && ln -s "$p" "$T/nosql/$c" 2>/dev/null
+done
+r19="$(PATH="$T/nosql" "$JT" resolve ABC-960 2>"$T/e19")"; rc19=$?
+check "19 no sqlite3: rc 0, folder printed" '[ "$rc19" = 0 ] && [ -d "$(printf "%s" "$r19" | tail -n1)" ]'
+check "19 no sqlite3: warning printed" 'grep -q "db unavailable" "$T/e19"'
+check "19 no sqlite3: no db file" '[ ! -e "$WORKITEM_DB" ]'
+
+# 20. workitem_tag creates no symlink; an existing symlink is left untouched
+fresh
+dT="$("$JT" new tag only | tail -n1)"
+workitem_tag "$dT" ABC-970
+check "20 tag writes ticket line" 'grep -q "^ticket: ABC-970$" "$dT/manifest.md"'
+check "20 tag creates no symlink" '[ -z "$(find "$WORKITEM_TASKS_ROOT" "$WORKITEM_BUGS_ROOT" -type l)" ] && [ ! -e "$WORKITEM_BUGS_ROOT/ABC-970" ]'
+if [ "$SYM" = 1 ]; then
+  other="$WORKITEM_TASKS_ROOT/other-target"; mkdir -p "$other"
+  ln -s "$other" "$WORKITEM_BUGS_ROOT/ABC-971"
+  workitem_tag "$dT" ABC-971
+  check "20 existing symlink untouched" '[ -L "$WORKITEM_BUGS_ROOT/ABC-971" ] && [ "$(readlink "$WORKITEM_BUGS_ROOT/ABC-971")" = "$other" ] && [ -z "$(ls "$other")" ]'
+fi
+
 
 [ "$fails" = 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

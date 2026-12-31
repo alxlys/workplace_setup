@@ -119,15 +119,23 @@ fi
 # ---------------------------------------------------------------- 6. cmux "Task workspace" command
 # Schema: https://cmux.com/docs/custom-commands ("commands" array; workspace.layout split/pane tree;
 # pane.surfaces[] with type/name/command/focus). Confirmed from docs text, not yet on a real machine.
-# The notes pane waits until `jt <ID>` binds the workspace, then opens that item's notes.md.
+# Each pane's command first runs WS_INIT (creates/reads the workspace folder, exports WORKITEM_DIR); notes pane then opens notes.md.
 CMUX_CFG="$HOME/.config/cmux/cmux.json"
-NOTES_CMD='f="${XDG_STATE_HOME:-$HOME/.local/state}/workenv/workspaces/$(printf %s "$CMUX_WORKSPACE_ID" | tr -c "A-Za-z0-9._-" _)"; echo "waiting for: jt <TICKET>"; while [ ! -s "$f" ]; do sleep 2; done; exec micro "$(head -n1 "$f")/notes.md"'
+# T12: unconfirmed env var name; verify on Mac (CMUX_WORKSPACE_ID is assumed; read in WS_INIT below, same as lib/workitem.sh _wi_state_file)
+# WS_INIT runs at the start of every pane (each pane is its own shell): under a mkdir lock (same scheme as lib
+# workitem_lock: spin <= 5s, then steal) it reads the workspace state file or, if empty, runs `jt new <name>` (which
+# creates and binds the folder) and records the path; then exports WORKITEM_DIR. No single quotes inside.
+WS_INIT='f="${XDG_STATE_HOME:-$HOME/.local/state}/workenv/workspaces/$(printf %s "$CMUX_WORKSPACE_ID" | tr -c "A-Za-z0-9._-" _)"; if [ -z "$WORKITEM_DIR" ]; then mkdir -p "$(dirname "$f")"; l="$f.lock"; i=0; while ! mkdir "$l" 2>/dev/null; do i=$((i+1)); if [ "$i" -gt 50 ]; then rmdir "$l" 2>/dev/null; mkdir "$l" 2>/dev/null; break; fi; sleep 0.1; done; if [ ! -s "$f" ]; then d="$(jt new "${CMUX_WORKSPACE_NAME:-task}" | tail -n1)"; [ -n "$d" ] && [ ! -s "$f" ] && printf "%s\n" "$d" >"$f"; fi; rmdir "$l" 2>/dev/null; WORKITEM_DIR="$(head -n1 "$f" 2>/dev/null)"; fi; export WORKITEM_DIR'
+# Shell and agent panes: prelude only exports; the agent launch is left to the user.
+SH_CMD="$WS_INIT"'; exec "$SHELL" -l'
+NOTES_CMD="$WS_INIT"'; echo "waiting for workspace folder"; while [ ! -s "$f" ]; do sleep 2; done; exec micro "$(head -n1 "$f")/notes.md"'
 
 if [ "$WORKENV_SKIP_CMUX_LAYOUT" = "1" ]; then
   skip "cmux Task workspace command disabled (WORKENV_SKIP_CMUX_LAYOUT=1)"
 elif [ "${WORKENV_TW_SOURCE_ONLY:-0}" != "1" ]; then
   # shellcheck disable=SC2016
   TW_FILTER='
+    .actions["task-workspace"] = {type: "workspaceCommand", title: "Task workspace", commandName: "Task workspace", newWorkspaceMenu: true} |
     .commands = (((.commands // []) | map(select(.name != "Task workspace"))) + [{
       name: "Task workspace",
       workspace: {
@@ -138,15 +146,15 @@ elif [ "${WORKENV_TW_SOURCE_ONLY:-0}" != "1" ]; then
           split: 0.35,
           children: [
             { direction: "horizontal", children: [
-                { pane: { surfaces: [ { type: "terminal", name: "shell" } ] } },
+                { pane: { surfaces: [ { type: "terminal", name: "shell", command: $shellcmd } ] } },
                 { pane: { surfaces: [ { type: "terminal", name: "notes", command: $notes } ] } }
             ] },
-            { pane: { surfaces: [ { type: "terminal", name: "agent", focus: true } ] } }
+            { pane: { surfaces: [ { type: "terminal", name: "agent", focus: true, command: $shellcmd } ] } }
           ]
         }
       }
     }])'
-  if json_merge_file "$CMUX_CFG" "$TW_FILTER" --arg cwd "$REPO_DIR" --arg notes "$NOTES_CMD"; then
+  if json_merge_file "$CMUX_CFG" "$TW_FILTER" --arg cwd "$REPO_DIR" --arg notes "$NOTES_CMD" --arg shellcmd "$SH_CMD"; then
     warn "cmux.json 'Task workspace' schema is from docs only; verify it on the Mac (RUNBOOK section 2 manual checks)"
     if have cmux && ! is_dry; then
       cmux reload-config >/dev/null 2>&1 || warn "cmux reload-config failed (press Cmd+Shift+, in cmux)"

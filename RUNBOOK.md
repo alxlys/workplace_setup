@@ -116,6 +116,8 @@ One cmux workspace = one ticket. Each ticket has a work-item folder (`~/Document
 `~/Documents/bugs/<ID>/` for keys starting with `TICKET_PREFIX`) with README.md, progress.md, notes.md, manifest.md and
 `artifacts/`, kept current by agents so a fresh agent can resume from it. Commands: `jt <ID> [title]` (tag the workspace,
 create/bind the folder; `jt new <words>` before a ticket exists; a workspace keeps its first folder for life, so on a bound workspace `jt <slug>`/`jt new` only rename the card), `tasks` (list), `tasks <ID>`, `tasks attach <ID>`.
+Autodetect: in a workspace with no ticket yet, the first ticket-shaped id in a prompt links it (as `jt <ID>`; `utf-8`, `sha-256`, `pr-…` and similar prefixes are ignored). Without one, a new workspace's folder/card is titled from the prompt's first line (~40 chars) instead of `task NNNNNN`. `jt rename "<title>"` retitles the current item and card (`<ID> <title>` when linked) without moving the folder.
+Ticket cards are titled `<ID> <Jira summary>`, fetched using the Python Jira API script specified by `WORKENV_JIRA_API` (also needs `JIRA_TOKEN`; falls back to the bare id).
 
 Toggles (environment variables):
 
