@@ -60,5 +60,7 @@ agent hooks, and per-ticket work items. `jt <ID> [title]` binds the current cmux
 `tasks` lists items, `tasks <ID>` shows one with resume commands. New folders are `~/Documents/tasks/<date>-<slug>/`
 (existing `~/Documents/bugs/<ID>/` folders keep working; `jt resolve <ID>` prints the folder for a ticket) and hold `README.md`, `progress.md`, `notes.md`, `manifest.md` and `artifacts/`;
 `jt done [summary]` marks the item finished and `jt reopen [reason]` takes it back (`tasks done <ID>` / `tasks reopen <ID>` from anywhere);
+`tasks open [ID]` (or "Reopen task" in the cmux + menu) brings a closed workspace back with its folder and last agent session;
+`playbook` keeps what past bugs taught, one file per symptom in `~/Documents/playbooks/`: written after `jt done`, suggested to agents on similar symptoms;
 agents are told how to keep them current via a protocol block installed into `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`
 and `~/.pi/agent/AGENTS.md`.

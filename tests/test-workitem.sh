@@ -349,4 +349,96 @@ mkdir -p "$WORKITEM_BUGS_ROOT/ABC-501"; echo "old notes" >"$WORKITEM_BUGS_ROOT/A
 check "21 old bug folder without our files" 'grep -q "^DONE $today$" "$WORKITEM_BUGS_ROOT/ABC-501/README.md" && grep -q "^old notes$" "$WORKITEM_BUGS_ROOT/ABC-501/log.md"'
 check "21 unknown ID fails, creates nothing" '! "$TASKS" done ABC-999 >/dev/null 2>&1 && [ ! -e "$WORKITEM_BUGS_ROOT/ABC-999" ]'
 
+# 22. card sync: a rename that did not reach cmux is reported and retried, never claimed as done
+export WORKITEM_PLAYBOOKS="$HOME/Documents/playbooks"
+stub_cmux() { printf '#!/bin/sh\n%s\n' "$1" >"$T/bin/cmux"; chmod +x "$T/bin/cmux"; }
+STUB_OK='for a in "$@"; do printf "%s " "$a"; done >>"$CMUX_LOG"; echo >>"$CMUX_LOG"'
+fresh; newws 22; stub_cmux "$STUB_OK"
+d22="$("$JT" new task 2>/dev/null | tail -n1)"
+stub_cmux 'echo "connect: Operation not permitted" >&2; exit 1'
+rc=0; e22="$("$JT" rename Fix login 2>&1 >/dev/null)" || rc=$?
+check "22 failed rename: exit 1 and says so" '[ "$rc" = 1 ] && printf "%s" "$e22" | grep -q "NOT renamed.*Operation not permitted"'
+check "22 title saved anyway" 'grep -q "^title: Fix login$" "$d22/manifest.md"'
+stub_cmux "$STUB_OK"; : >"$CMUX_LOG"
+"$ROOT/hooks/card-sync.sh" --agent codex
+check "22 stop hook puts it on the card" 'grep -q "^rename-workspace Fix login $" "$CMUX_LOG"'
+: >"$CMUX_LOG"; "$JT" sync
+check "22 sync is a no-op when current" '[ ! -s "$CMUX_LOG" ]'
+_wi_set_line "$d22/manifest.md" title "Edited by hand"; "$JT" sync
+check "22 title edited in the file reaches the card" 'grep -q "^rename-workspace Edited by hand $" "$CMUX_LOG"'
+: >"$CMUX_LOG"
+( unset CMUX_WORKSPACE_ID; WORKITEM_DIR="$d22" "$JT" rename Lost env >/dev/null )
+check "22 workspace found without CMUX_WORKSPACE_ID" 'grep -q "^rename-workspace Lost env $" "$CMUX_LOG"'
+"$JT" ABC-600 >/dev/null 2>&1
+check "22 ID in title is not doubled" '[ "$("$JT" rename ABC-600 crash 2>/dev/null)" = "ABC-600 crash" ]'
+: >"$CMUX_LOG"; newws 22b; "$JT" new task >/dev/null 2>&1; : >"$CMUX_LOG"; rm -rf "$XDG_STATE_HOME/workenv/cards"; "$JT" sync
+check "22 placeholder title is not pushed" '[ ! -s "$CMUX_LOG" ]'
+if command -v jq >/dev/null 2>&1; then
+  d22b="$(workitem_current)"
+  printf '{"session_id":"s22","cwd":"%s","prompt":"login page crashes"}' "$T" | WORKITEM_DIR="$d22b" "$ROOT/hooks/prompt-submit.sh" --agent claude >/dev/null
+  check "22 first prompt names a Task workspace" 'grep -q "^title: login page crashes$" "$d22b/manifest.md" && grep -q "^rename-workspace login page crashes $" "$CMUX_LOG"'
+  printf '{"session_id":"s22","cwd":"%s","prompt":"something else"}' "$T" | WORKITEM_DIR="$d22b" "$ROOT/hooks/prompt-submit.sh" --agent claude >/dev/null
+  check "22 later prompts keep the title" 'grep -q "^title: login page crashes$" "$d22b/manifest.md"'
+
+  # 23. tasks open: closed workspace comes back with folder and session; an open one is selected
+  mkdir -p "$HOME/.config/cmux" "$T/my repo"
+  cat >"$HOME/.config/cmux/cmux.json" <<'EOF'
+{"commands":[{"name":"Task workspace","workspace":{"cwd":"/r","layout":{"direction":"vertical","children":[
+ {"pane":{"surfaces":[{"type":"terminal","name":"notes","command":"PRE; micro"}]}},
+ {"pane":{"surfaces":[{"type":"terminal","name":"agent","command":"PRE; exec \"$SHELL\" -l"}]}}]}}}]}
+EOF
+  workitem_record_session "$d22" claude old-1 /x "$T"
+  workitem_record_session "$d22" codex new-2 /y "$T/my repo"
+  stub_cmux 'case "$1" in select-workspace) exit 1 ;; esac; for a in "$@"; do printf "%s\n" "$a"; done >>"$CMUX_LOG"'
+  : >"$CMUX_LOG"
+  o23="$("$TASKS" open "$(basename "$d22")" 2>/dev/null)"
+  lay="$(grep '^{' "$CMUX_LOG")"
+  check "23 opens with the item's label" '[ "$o23" = "$d22" ] && grep -qx "ABC-600 crash" "$CMUX_LOG"'
+  ag="$(printf '%s' "$lay" | jq -r '.children[1].pane.surfaces[0].command')"
+  check "23 folder set in every pane" '[ "$(printf "%s" "$lay" | jq -r ".children[0].pane.surfaces[0].command")" = "export WORKITEM_DIR=$d22; PRE; micro" ]'
+  check "23 agent pane resumes the last session" 'printf "%s" "$ag" | grep -qF "my\\ repo && codex resume new-2; exec \"\$SHELL\" -l"'
+  : >"$CMUX_LOG"; "$TASKS" open "$(basename "$d22")" --no-resume >/dev/null 2>&1
+  check "23 --no-resume" '! grep -q "codex resume" "$CMUX_LOG" && grep -q "^new-workspace$" "$CMUX_LOG"'
+  stub_cmux "$STUB_OK"; : >"$CMUX_LOG"; "$TASKS" open "$(basename "$d22")" >/dev/null 2>&1
+  check "23 still open: switches, no second workspace" 'grep -q "^select-workspace --workspace ws-22 $" "$CMUX_LOG" && ! grep -q new-workspace "$CMUX_LOG"'
+else
+  echo "SKIP: 22 prompt hook, 23 tasks open (jq not installed)"
+fi
+
+# 24. playbooks
+PB="$ROOT/bin/playbook"
+newws 22
+check "24 done points at the retro" '"$JT" done race in cache 2>&1 >/dev/null | grep -q "playbook retro"'
+check "24 finished item waits for a retro" '"$PB" retro | grep -q "$(basename "$d22")"'
+p24="$("$PB" new checkout page hangs after login)"
+awk '{ print } /^## Signatures/ { print "- `SocketTimeoutException: Read timed out`" } /^## Causes/ { print "- ABC-600: stale cache [confirmed]\n- ABC-6001: other [confirmed]" }' "$p24" >"$T/pb" && cp "$T/pb" "$p24"
+"$PB" new disk quota exceeded silently >/dev/null
+check "24 found by signature" '[ "$("$PB" find "12:01 ERROR java.net.sockettimeoutexception: read timed out" | cut -f2)" = "$p24" ]'
+check "24 found by symptom words" '"$PB" find "the checkout page just hangs" | grep -qF "$p24"'
+check "24 unrelated text finds nothing" '[ -z "$("$PB" find "rename a button on the page")" ]'
+seq 1 20000 >"$T/big.log"; echo "SocketTimeoutException: Read timed out" >>"$T/big.log"
+check "24 found in a log file" '[ "$("$PB" find --file "$T/big.log" | cut -f2)" = "$p24" ]'
+check "24 learned needs the item's line" '! "$PB" learned "$(basename "$d22")" "$(ls "$WORKITEM_PLAYBOOKS"/disk*)" >/dev/null 2>&1'
+"$PB" learned "$(basename "$d22")" "$p24" >/dev/null
+check "24 learned removes it from the queue" '! "$PB" retro | grep -q "$(basename "$d22")"'
+"$JT" reopen came back >/dev/null
+check "24 reopen makes only its cause unconfirmed" 'grep -q "^- ABC-600: stale cache \[unconfirmed: reopened $today\]$" "$p24" && grep -q "^- ABC-6001: other \[confirmed\]$" "$p24" && ! grep -q "^retro:" "$d22/manifest.md"'
+if command -v jq >/dev/null 2>&1; then
+  h24="$(printf '{"session_id":"s24","cwd":"%s","prompt":"got SocketTimeoutException: Read timed out"}' "$T" | "$ROOT/hooks/prompt-submit.sh" --agent claude)"
+  check "24 hook suggests the playbook" 'printf "%s" "$h24" | grep -qF "$p24"'
+  h24="$(printf '{"session_id":"s24","cwd":"%s","prompt":"SocketTimeoutException: Read timed out again"}' "$T" | "$ROOT/hooks/prompt-submit.sh" --agent claude)"
+  check "24 hook suggests it once per session" '! printf "%s" "$h24" | grep -qF "$p24"'
+  cat >"$T/tr.jsonl" <<'EOF'
+{"type":"user","message":{"content":"look at the cache table"}}
+{"type":"user","message":{"content":[{"type":"tool_result","content":"noise"}]}}
+{"type":"user","message":{"content":"<system-reminder>noise"}}
+{"type":"assistant","message":{"content":[{"type":"text","text":"noise"}]}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"check\nthe clock"}]}}
+{"type":"message","message":{"role":"user","content":[{"type":"text","text":"try the other host"}]}}
+broken
+EOF
+  workitem_record_session "$d22" claude tr-1 "$T/tr.jsonl" "$T"
+  check "24 hints: only what the user said" '[ "$("$PB" hints "$(basename "$d22")" 2>/dev/null | grep "^- " | tr "\n" "|")" = "- look at the cache table|- check the clock|- try the other host|" ]'
+fi
+
 [ "$fails" = 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

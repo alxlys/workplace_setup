@@ -119,6 +119,9 @@ create/bind the folder; `jt new <words>` before a ticket exists; a workspace kee
 The ticket-to-folder map is a SQLite db (`~/.local/state/workenv/workitems.db`, override `WORKITEM_DB`; needs `sqlite3`, which macOS ships; without it everything still works from the folders, with a warning). `jt resolve|link|remap|unlink|history <ID>` read and edit it; none of them moves files. Run `jt reindex --dry-run`, then `jt reindex`, once to adopt folders that predate the map.
 If `jt <ID>` names a ticket already linked to another folder, the workspace is bound to that folder instead.
 Ticket hints: the prompt hook never links a bare mention. It lists ticket-shaped ids as candidates for the agent, which runs `jt <ID>` when the subject is clear (`utf-8`, `sha-256`, `pr-…` and similar are ignored; `WORKITEM_HINT_IDS=0` turns hints off). Without a marker line, a new workspace's folder/card is titled from the prompt's first line (~40 chars) instead of `task NNNNNN`. `jt rename "<title>"` retitles the current item and card (`<ID> <title>` when linked) without moving the folder.
+Card renames: the title in manifest.md is the source; `jt sync` puts it on the card if cmux does not have it yet. The prompt and Stop hooks run it, so a rename that failed in the agent's sandbox (Codex may block the cmux socket) lands when the turn ends. `jt rename` exits 1 and prints cmux's error when the card was not renamed.
+Reopening: `tasks open <ID>` switches to the item's workspace if it is still open, else opens a new Task workspace on the same folder and resumes the last recorded agent session (`--no-resume` to skip). Without an ID it shows a picker; cmux's + menu has it as "Reopen task". cmux itself can also undo a recent close: Cmd+Shift+T (last closed), Cmd+Shift+O (previous app session).
+Learning: after `jt done` the agent runs `playbook retro <ID>` in the same session and records symptom, signatures, first checks, causes and dead ends in `~/Documents/playbooks/<symptom>.md` (private, not in this repo). The prompt hook and `playbook find` match new bugs against them by literal signatures and symptom words, no model involved. `jt reopen` marks that item's cause unconfirmed. `playbook retro` lists finished items without a lesson. Nothing runs on a schedule.
 Ticket cards are titled `<ID> <Jira summary>`, fetched using the Python Jira API script specified by `WORKENV_JIRA_API` (also needs `JIRA_TOKEN`; falls back to the bare id).
 
 Toggles (environment variables):
@@ -136,7 +139,7 @@ What it does:
    tagging hooks will not work until `brew install jq` is run (the hooks themselves print one line and exit 0 without jq).
 3. `~/.config/micro/settings.json`: jq-merged to contain `"autosave": 5` and `"saveundo": true` (other keys kept; written only
    if changed). `~/.config/micro/backups` is created.
-4. `bin/jt` and `bin/tasks` symlinked into `~/.local/bin`; `~/Documents/tasks` created (`~/Documents/bugs` only if missing).
+4. `bin/jt`, `bin/tasks` and `bin/playbook` symlinked into `~/.local/bin`; `~/Documents/tasks` and `~/Documents/playbooks` created (`~/Documents/bugs` only if missing).
 5. The protocol block (`templates/agents/work-item-protocol.md`, `{{TICKET_PREFIX}}` substituted) is installed into
    `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md` and `~/.pi/agent/AGENTS.md`. An existing block between
    `<!-- workenv:work-item-protocol vN BEGIN -->` and `END -->` (any version) is replaced in place; otherwise it is appended
@@ -185,7 +188,10 @@ What it does:
   https://cmux.com/docs/custom-commands and adjust `TW_FILTER` in the module.
 - `CMUX_WORKSPACE_ID` is the env var name `lib/workitem.sh` and the notes pane use to key the workspace; confirm it exists in
   cmux terminals (`env | grep CMUX`).
-- `jt` cmux calls (rename / colour / status) use guessed subcommand names; it warns once if they fail.
+- `jt` cmux calls (rename / colour / status) and `tasks open` (`new-workspace --name --cwd --layout --focus`) follow the cmux CLI source; not run on a Mac yet.
+- Rename from inside each agent: ask it to run `jt rename "card test"`; the card changes at once or, if the sandbox blocks cmux, when the turn ends.
+- `tasks open <ID>` after closing a workspace: layout, notes and resumed session are back; run again: it only switches. "Reopen task" in the + menu: the picker closes itself.
+- Codex: the new Stop hook needs trusting once via `/hooks`.
 - Hooks: start a Claude Code session in a ticket workspace and confirm the manifest gains a session line.
 - sessions.md: start Claude Code, Codex and pi once each in a ticket workspace; `sessions.md` gets exactly one row per agent
   (transcript path exists, resume command works). Restart/`/clear`/resume the same Claude session: no duplicate row. For pi
@@ -196,7 +202,7 @@ What it does:
 ### Rollback
 
 - Restore changed files from `~/.workenv-backups/<timestamp>/<original path>`; delete files that did not exist before.
-- `rm ~/.local/bin/jt ~/.local/bin/tasks ~/.local/bin/wi-record-session ~/.pi/agent/extensions/workenv-sessions.ts`. Work-item folders are your data: leave or delete by hand.
+- `rm ~/.local/bin/jt ~/.local/bin/tasks ~/.local/bin/playbook ~/.local/bin/wi-record-session ~/.pi/agent/extensions/workenv-sessions.ts`. Work-item folders are your data: leave or delete by hand.
 - Remove the block between the `workenv:work-item-protocol` markers in the three agent files; remove the "Task workspace"
   entry from `cmux.json` (`cmux reload-config`); remove hook entries via the backups of the Claude/Codex hook configs.
 - Packages (only if wanted): `brew uninstall micro jq`.

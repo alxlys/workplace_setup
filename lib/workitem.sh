@@ -6,6 +6,7 @@
 # Config (env, with defaults):
 #   WORKITEM_TASKS_ROOT  $HOME/Documents/tasks     WORKITEM_BUGS_ROOT  $HOME/Documents/bugs
 #   TICKET_PREFIX        env, else KEY=VALUE line in $WORKENV_CONFIG (never prompts)
+#   WORKITEM_PLAYBOOKS   $HOME/Documents/playbooks (one file per bug symptom, see bin/playbook)
 #   WORKITEM_TEMPLATES   <repo>/templates/workitem (resolved through symlinks)
 #   WORKITEM_DB          $XDG_STATE_HOME/workenv/workitems.db (SQLite id<->folder map; every db call fails soft)
 #
@@ -13,6 +14,7 @@
 #   started: <ISO-8601 local time>
 #   ticket: <ID>
 #   done: <yyyy-mm-dd>   (only while the item is finished; removed on reopen)
+#   retro: <yyyy-mm-dd>  (its lesson is in a playbook, or there was none; removed on reopen)
 #   title: <title>
 #   kind: <bug|task>
 #   repo: <path>
@@ -24,7 +26,8 @@
 #      workitem_slug, workitem_ensure (wrapper), workitem_ensure_at, workitem_new, workitem_manifest_get, workitem_title,
 #      workitem_tag, workitem_untag, workitem_manifest_ticket_lines, workitem_manifest_append, workitem_record_session,
 #      workitem_current, workitem_bind, workitem_realpath, workitem_auto_title, workitem_summary_title, workitem_set_title,
-#      workitem_lock/unlock, workitem_marker_ticket, workitem_jira_summary, workitem_done, workitem_reopen.
+#      workitem_lock/unlock, workitem_marker_ticket, workitem_jira_summary, workitem_done, workitem_reopen,
+#      workitem_label, workitem_title_is_default, workitem_find_item, workitem_cmux_bin, workitem_playbooks_unconfirm.
 # DB layer (SQLite, fail soft: warn on stderr, never fatal): _wi_sql, _wi_q, _wi_qn, _wi_actor, workitem_db_init,
 #      workitem_db_folder_id, workitem_db_register, workitem_db_ref_add, workitem_db_lookup, workitem_db_primary_paths,
 #      workitem_db_history_add.
@@ -46,6 +49,7 @@ _wi_realdir() {
 _WI_LIB_DIR="$(_wi_realdir "${BASH_SOURCE[0]}")"
 : "${WORKITEM_TASKS_ROOT:=$HOME/Documents/tasks}"
 : "${WORKITEM_BUGS_ROOT:=$HOME/Documents/bugs}"
+: "${WORKITEM_PLAYBOOKS:=$HOME/Documents/playbooks}"
 : "${WORKITEM_TEMPLATES:=$_WI_LIB_DIR/../templates/workitem}"
 : "${WORKENV_CONFIG:=$HOME/.config/workenv/config.env}"
 : "${XDG_STATE_HOME:=$HOME/.local/state}"
@@ -208,10 +212,43 @@ workitem_title() {
   printf '%s\n' "$t"
 }
 
+# workitem_label DIR: the sidebar card text, "<ID> <title>" when linked, else the title. An id-only title gives the bare id.
+workitem_label() {
+  local t tl id_lc tl_lc
+  t="$(workitem_manifest_get "$1" ticket)"
+  tl="$(workitem_title "$1")"
+  if [ -n "$t" ]; then
+    id_lc="$(printf '%s' "$t" | tr '[:upper:]' '[:lower:]')"
+    tl_lc="$(printf '%s' "$tl" | tr '[:upper:]' '[:lower:]')"
+    case "$tl_lc" in
+      ""|"$id_lc"|"${id_lc//-/ }") tl="$t" ;;
+      "$id_lc"[!0-9a-z]*) ;;
+      *) tl="$t $tl" ;;
+    esac
+  fi
+  printf '%s\n' "$tl"
+}
+
+# workitem_title_is_default TITLE: true for the placeholder names a fresh workspace gets before anyone names it.
+workitem_title_is_default() {
+  printf '%s' "$1" | grep -qiE '^((new )?task|task workspace)( [0-9]+)?$'
+}
+
+# workitem_cmux_bin: path of the cmux CLI (PATH, else the copy inside the app). Returns 1 if there is none.
+workitem_cmux_bin() {
+  local c
+  if command -v cmux 2>/dev/null; then return 0; fi
+  for c in "${CMUX_BUNDLED_CLI_PATH:-}" /Applications/cmux.app/Contents/Resources/bin/cmux; do
+    if [ -n "$c" ] && [ -x "$c" ]; then printf '%s\n' "$c"; return 0; fi
+  done
+  return 1
+}
+
 # workitem_set_title DIR TITLE: rewrite DIR's title: line (newlines flattened). The folder name never changes.
 workitem_set_title() {
   local m="$1/manifest.md"
-  [ -f "$m" ] || return 1
+  [ -d "$1" ] || return 1
+  [ -e "$m" ] || printf '# Manifest: %s\n' "$(basename "$1")" >"$m"
   _wi_set_line "$m" title "$(printf '%s' "$2" | tr '\n' ' ')"
 }
 
@@ -327,9 +364,44 @@ workitem_reopen() {
   [ -n "$(workitem_manifest_get "$dir" done)" ] || return 1
   text="$(printf '%s' "${2:-}" | tr '\n' ' ')"
   tmp="$(mktemp "${TMPDIR:-/tmp}/workitem.XXXXXX")"
-  grep -v '^done:' "$m" >"$tmp"; cat "$tmp" >"$m"; rm -f "$tmp"
+  grep -v -e '^done:' -e '^retro:' "$m" >"$tmp"; cat "$tmp" >"$m"; rm -f "$tmp"
   workitem_manifest_append "$dir" "- note $(_wi_now): reopened${text:+: $text}"
+  workitem_playbooks_unconfirm "$dir"
   _wi_readme_state "$dir" "REOPENED $(date +%Y-%m-%d)${text:+: $text}"
+}
+
+# workitem_playbooks_unconfirm DIR: the item came back, so its cause may be wrong: in every playbook turn its
+# "- <ID>: ... [confirmed]" lines into "[unconfirmed: reopened <date>]".
+workitem_playbooks_unconfirm() {
+  local f tmp t b
+  t="$(workitem_manifest_get "$1" ticket)"; b="$(basename "$1")"
+  for f in "$WORKITEM_PLAYBOOKS"/*.md; do
+    [ -f "$f" ] || continue
+    tmp="$(mktemp "${TMPDIR:-/tmp}/workitem.XXXXXX")"
+    awk -v t="$t" -v b="$b" -v r="[unconfirmed: reopened $(date +%Y-%m-%d)]" '
+      (t != "" && index($0, "- " t ":") == 1) || index($0, "- " b ":") == 1 { sub(/\[confirmed\]/, r) }
+      { print }' "$f" >"$tmp" && { cmp -s "$tmp" "$f" || cat "$tmp" >"$f"; }
+    rm -f "$tmp"
+  done
+}
+
+# workitem_find_item ID: real folder of a work item, by id->folder map, folder name, alias or manifest ticket. 1 if none.
+workitem_find_item() {
+  local id="$1" dir="" d
+  # Tickets: the id->folder map decides (links and remaps); WORKITEM_DIR is unset: the current task must not influence the answer.
+  if workitem_is_ticket "$id"; then dir="$(unset WORKITEM_DIR; workitem_resolve "$id" --no-create)" || dir=""; fi
+  [ -n "$dir" ] || dir="$(workitem_dir "$id")"
+  if [ ! -d "$dir" ]; then
+    # Slug folder tagged with this ticket in its manifest (no map entry).
+    dir=""
+    for d in "$WORKITEM_TASKS_ROOT"/*/; do
+      d="${d%/}"
+      if [ -d "$d" ] && [ ! -L "$d" ] && [ "$(workitem_manifest_get "$d" ticket)" = "$id" ]; then dir="$d"; break; fi
+    done
+    [ -n "$dir" ] || { echo "no work item: $id" >&2; return 1; }
+  fi
+  if [ -L "$dir" ]; then dir="$(cd -P "$dir" && pwd)"; fi
+  printf '%s\n' "$dir"
 }
 
 workitem_manifest_append() {

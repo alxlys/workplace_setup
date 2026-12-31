@@ -84,11 +84,11 @@ valid_json() {
   fail "invalid JSON: $1"; return 1
 }
 
-# hooks_present FILE LABEL: both events registered and the scripts exist under the repo's hooks/.
+# hooks_present FILE LABEL: all events registered and the scripts exist under the repo's hooks/.
 hooks_present() {
   local f="$1" label="$2" ev cmds c p
   [ -f "$f" ] && have jq && jq empty "$f" >/dev/null 2>&1 || return 0
-  for ev in UserPromptSubmit SessionStart; do
+  for ev in UserPromptSubmit SessionStart Stop; do
     cmds="$(jq -r --arg ev "$ev" '(.hooks[$ev] // [])[]?.hooks[]?.command? // empty' "$f" 2>/dev/null | grep -F "$ROOT/hooks/" || true)"
     if [ -z "$cmds" ]; then fail "$label hook $ev not registered for $ROOT/hooks/"; continue; fi
     while IFS= read -r c; do
@@ -139,7 +139,7 @@ fi
 if want task-workspace; then
   echo "-- module: task-workspace"
   need_cmd jq fail; need_cmd micro fail; need_cmd sqlite3 warn
-  for b in jt tasks wi-record-session; do check_link "$ROOT/bin/$b" "$BIN/$b"; done
+  for b in jt tasks playbook wi-record-session; do check_link "$ROOT/bin/$b" "$BIN/$b"; done
   check_link "$ROOT/extensions/pi/workenv-sessions.ts" "$HOME/.pi/agent/extensions/workenv-sessions.ts"
   [ -d "$HOME/Documents/tasks" ] && pass "~/Documents/tasks exists" || fail "~/Documents/tasks missing"
   [ -d "$HOME/Documents/bugs" ] && pass "~/Documents/bugs exists" || fail "~/Documents/bugs missing"
@@ -159,6 +159,7 @@ if want task-workspace; then
   if [ -f "$CJ" ] && have jq && jq -e '(.commands // []) | any(.name == "Task workspace")' "$CJ" >/dev/null 2>&1; then
     pass "cmux.json has Task workspace command"
   else fail "cmux.json lacks the Task workspace command"; fi
+  [ -d "$HOME/Documents/playbooks" ] && pass "~/Documents/playbooks exists" || fail "~/Documents/playbooks missing"
 fi
 
 # ---------------------------------------------------------------- 30-shell-agent

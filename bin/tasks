@@ -2,6 +2,8 @@
 # tasks: list and inspect per-ticket work items (folders under the tasks and bugs roots).
 #   tasks                list 20 most recently modified items
 #   tasks <ID>           folder path, progress summary, sessions with resume commands
+#   tasks open [ID] [--no-resume]   open the item in a Task workspace again (switch to it if still open) and resume
+#                        its last agent session; without ID: pick from the list
 #   tasks attach <ID>    run jt <ID> in this workspace (re-tag + bind) and show resume commands
 #   tasks done <ID> [summary...]    mark finished
 #   tasks reopen <ID> [reason...]   take it back into work
@@ -18,7 +20,7 @@ BIN_DIR="$(cd -P "$(dirname "$_src")" && pwd)"
 . "$BIN_DIR/../lib/workitem.sh"
 
 usage() {
-  sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//' >&2
+  sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//' >&2
   exit "${1:-2}"
 }
 die() { echo "tasks: $*" >&2; exit 1; }
@@ -76,28 +78,9 @@ list_items() {
   done
 }
 
-# find_item ID: real folder of a work item, by id->folder map, folder name, alias or manifest ticket.
-find_item() {
-  local id="$1" dir="" d
-  # Tickets: the id->folder map decides (links and remaps); WORKITEM_DIR is unset: the current task must not influence the answer.
-  if workitem_is_ticket "$id"; then dir="$(unset WORKITEM_DIR; workitem_resolve "$id" --no-create)" || dir=""; fi
-  [ -n "$dir" ] || dir="$(workitem_dir "$id")"
-  if [ ! -d "$dir" ]; then
-    # Slug folder tagged with this ticket in its manifest (no map entry).
-    dir=""
-    for d in "$WORKITEM_TASKS_ROOT"/*/; do
-      d="${d%/}"
-      if [ -d "$d" ] && [ ! -L "$d" ] && [ "$(workitem_manifest_get "$d" ticket)" = "$id" ]; then dir="$d"; break; fi
-    done
-    [ -n "$dir" ] || die "no work item: $id"
-  fi
-  if [ -L "$dir" ]; then dir="$(cd -P "$dir" && pwd)"; fi
-  printf '%s\n' "$dir"
-}
-
 show_item() {
   local dir p d
-  dir="$(find_item "$1")"
+  dir="$(workitem_find_item "$1")" || exit 1
   printf '%s\n' "$dir"
   d="$(workitem_manifest_get "$dir" done)"
   [ -z "$d" ] || printf 'done: %s\n' "$d"
@@ -112,9 +95,92 @@ show_item() {
   print_sessions "$dir"
 }
 
+# resume_cmd DIR: shell command that resumes DIR's last recorded agent session in its original directory (empty if none).
+# Rebuilt from the agent name and id, never copied from the file, because it is executed.
+resume_cmd() {
+  local line agent sid tp cwd cmd
+  line="$(grep '^- session ' "$1/manifest.md" 2>/dev/null | tail -n1)" || return 0
+  read -r _ _ agent sid _ <<<"$line"
+  [[ "$sid" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || return 0
+  case "$agent" in
+    claude) cmd="claude --resume $sid" ;;
+    codex) cmd="codex resume $sid" ;;
+    pi) case "$line" in *" transcript: "*) tp="${line##* transcript: }" ;; *) tp="$sid" ;; esac
+        cmd="pi --session $(printf '%q' "$tp")" ;;
+    *) return 0 ;;
+  esac
+  cwd="$(grep -F "| $agent | $sid |" "$1/sessions.md" 2>/dev/null | tail -n1 | sed -e 's/ |$//' -e 's/.* | //')" || cwd=""
+  if [ -n "$cwd" ] && [ -d "$cwd" ]; then cmd="cd $(printf '%q' "$cwd") && $cmd"; fi
+  printf '%s\n' "$cmd"
+}
+
+# open_item DIR RESUME(0|1)
+open_item() {
+  local dir="$1" bin f cfg="$HOME/.config/cmux/cmux.json" tw layout cwd repo pre res="" t out
+  bin="$(workitem_cmux_bin)" || die "cmux CLI not found"
+  for f in "$XDG_STATE_HOME"/workenv/workspaces/*; do
+    [ -f "$f" ] && [ "$(head -n1 "$f")" = "$dir" ] || continue
+    if CMUX_QUIET=1 "$bin" select-workspace --workspace "$(basename "$f")" >/dev/null 2>&1; then
+      echo "tasks: already open, switched to it" >&2
+      printf '%s\n' "$dir"
+      return 0
+    fi
+  done
+  command -v jq >/dev/null 2>&1 || die "jq not found (brew install jq)"
+  tw="$(jq -ce '(.commands // [])[] | select(.name == "Task workspace") | .workspace' "$cfg" 2>/dev/null)" ||
+    die "no 'Task workspace' in $cfg; run ./install.sh --yes --only task-workspace"
+  t="$(workitem_manifest_get "$dir" ticket)"
+  # Every pane gets the folder first; the layout's own prelude then binds the new workspace to it.
+  pre="export WORKITEM_DIR=$(printf '%q' "$dir"); "
+  if [ "$2" = 1 ]; then res="$(resume_cmd "$dir")"; fi
+  if workitem_is_ticket "$t"; then res="jt $t >/dev/null 2>&1; $res"; fi
+  layout="$(printf '%s' "$tw" | jq -c --arg pre "$pre" --arg res "$res" '
+    def shellexec: "exec \"$SHELL\" -l";
+    .layout | walk(if type == "object" and .type == "terminal" then
+      .name as $n
+      | .command = $pre + (.command // shellexec)
+      | if $n == "agent" and $res != "" and (.command | endswith(shellexec))
+        then .command |= (rtrimstr(shellexec) + $res + "; " + shellexec) else . end
+      else . end)')" || die "cannot build the layout from $cfg"
+  cwd="$(printf '%s' "$tw" | jq -r '.cwd // empty')"
+  repo="$(workitem_manifest_get "$dir" repo)"
+  if [ -n "$repo" ] && [ -d "$repo" ]; then cwd="$repo"; fi
+  out="$(CMUX_QUIET=1 "$bin" new-workspace --name "$(workitem_label "$dir")" --cwd "${cwd:-$HOME}" --layout "$layout" --focus true 2>&1)" ||
+    die "cmux could not open a workspace: $out"
+  if [ -n "$(workitem_manifest_get "$dir" done)" ]; then
+    echo "tasks: this item is marked done; 'jt reopen \"<reason>\"' takes it back into work" >&2
+  fi
+  printf '%s\n' "$dir"
+}
+
+# pick_item: numbered list on the terminal, print the chosen folder.
+pick_item() {
+  local list n
+  [ -t 0 ] || die "usage: tasks open <ID>"
+  list="$(list_items)"
+  printf '%s\n' "$list" | nl -w2 -s'  ' >&2
+  printf 'open which number? ' >&2
+  read -r n || return 1
+  case "$n" in ''|*[!0-9]*) return 1 ;; esac
+  n="$(printf '%s\n' "$list" | sed -n "${n}p" | awk '{ print $1 }')"
+  [ -n "$n" ] && workitem_find_item "$n"
+}
+
 [ $# -ge 1 ] || { list_items; exit 0; }
 case "$1" in
   -h|--help) usage 0 ;;
+  open)
+    shift; id=""; resume=1
+    for a in "$@"; do
+      case "$a" in
+        --no-resume) resume=0 ;;
+        -*) die "open: unknown option $a" ;;
+        *) id="$a" ;;
+      esac
+    done
+    if [ -n "$id" ]; then dir="$(workitem_find_item "$id")" || exit 1; else dir="$(pick_item)" || exit 1; fi
+    open_item "$dir" "$resume"
+    ;;
   attach)
     [ $# -ge 2 ] || usage 2
     dir="$("$BIN_DIR/jt" "$2" | tail -n1)"
@@ -125,8 +191,9 @@ case "$1" in
   done|reopen)
     [ $# -ge 2 ] || usage 2
     op="$1"; id="$2"; shift 2
-    dir="$(find_item "$id")"
+    dir="$(workitem_find_item "$id")" || exit 1
     if [ "$op" = done ]; then workitem_done "$dir" "$*"; else workitem_reopen "$dir" "$*" || die "not marked done: $id"; fi
+    [ "$op" != done ] || echo "tasks: next, have an agent record the lesson: playbook retro $(basename "$dir")" >&2
     printf '%s\n' "$dir"
     ;;
   *) show_item "$1" ;;

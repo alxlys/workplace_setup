@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+# playbook: what past bugs taught us, one file per symptom in ~/Documents/playbooks (WORKITEM_PLAYBOOKS).
+#   playbook find <text...> | --file <log>   up to 3 playbooks matching the text: score, file, symptom (tab-separated)
+#   playbook list                            all playbooks
+#   playbook new <symptom...>                create one from the template, print its path
+#   playbook retro                           finished items whose lesson is not recorded yet
+#   playbook retro <ID>                      what to do for that item (instructions for the agent)
+#   playbook hints <ID>                      the user's own messages from the item's sessions
+#   playbook learned <ID> <playbook.md> | --none <why>   mark the item's retrospective as finished
+set -euo pipefail
+
+_src="${BASH_SOURCE[0]}"
+while [ -L "$_src" ]; do
+  _d="$(cd -P "$(dirname "$_src")" && pwd)"
+  _src="$(readlink "$_src")"
+  case "$_src" in /*) ;; *) _src="$_d/$_src" ;; esac
+done
+BIN_DIR="$(cd -P "$(dirname "$_src")" && pwd)"
+# shellcheck source=../lib/workitem.sh
+. "$BIN_DIR/../lib/workitem.sh"
+
+usage() { sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//' >&2; exit "${1:-2}"; }
+die() { echo "playbook: $*" >&2; exit 1; }
+
+# item_id DIR: how playbooks name the item: its ticket, else its folder name.
+item_id() {
+  local t
+  t="$(workitem_manifest_get "$1" ticket)"
+  printf '%s\n' "${t:-$(basename "$1")}"
+}
+
+# find_playbooks TEXTFILE: a signature found literally in the text counts 10, a word of the symptom 1.
+# Listed when a signature matches, or at least 3 symptom words do.
+find_playbooks() {
+  local f
+  for f in "$WORKITEM_PLAYBOOKS"/*.md; do
+    [ -f "$f" ] || continue
+    awk -v pb="$f" '
+      NR == FNR {
+        if (/^symptom: /) {
+          symptom = substr($0, 10)
+          n = split(tolower(symptom), w, /[ \t,.;:()\/"]+/)
+          for (i = 1; i <= n; i++) if (length(w[i]) >= 4) want[w[i]] = 1
+        }
+        if (/^## /) sig = ($0 ~ /^## Signatures/)
+        else if (sig && /^- /) {
+          t = tolower(substr($0, 3)); gsub(/`/, "", t); sub(/[ \t\r]+$/, "", t)
+          if (length(t) >= 4) sigs[t] = 1
+        }
+        next
+      }
+      {
+        line = tolower($0)
+        for (t in sigs) if (index(line, t)) { score += 10; delete sigs[t] }
+        for (t in want) if (index(line, t)) { words++; delete want[t] }
+      }
+      END { if (score || words >= 3) printf "%d\t%s\t%s\n", score + words, pb, symptom }' "$f" "$1"
+  done | sort -rn | awk 'NR <= 3'
+}
+
+[ $# -ge 1 ] || usage 2
+cmd="$1"; shift
+case "$cmd" in
+  -h|--help) usage 0 ;;
+  find)
+    [ $# -ge 1 ] || usage 2
+    if [ "$1" = --file ]; then
+      [ -f "${2:-}" ] || die "no such file: ${2:-}"
+      find_playbooks "$2"
+    else
+      tmp="$(mktemp "${TMPDIR:-/tmp}/playbook.XXXXXX")"
+      trap 'rm -f "$tmp"' EXIT
+      printf '%s\n' "$*" >"$tmp"
+      find_playbooks "$tmp"
+    fi ;;
+  list)
+    for f in "$WORKITEM_PLAYBOOKS"/*.md; do
+      [ -f "$f" ] || continue
+      printf '%s\t%s\n' "$f" "$(sed -n 's/^symptom: *//p' "$f" | head -n1)"
+    done ;;
+  new)
+    [ $# -ge 1 ] || usage 2
+    slug="$(workitem_slug "$*" | cut -c12-71)"
+    f="$WORKITEM_PLAYBOOKS/$slug.md"
+    [ ! -e "$f" ] || die "already exists: $f"
+    mkdir -p "$WORKITEM_PLAYBOOKS"
+    sed -e "s|{{SYMPTOM}}|$(_wi_esc "$*")|g" -e "s|{{DATE}}|$(date +%Y-%m-%d)|g" "$BIN_DIR/../templates/playbook.md" >"$f"
+    printf '%s\n' "$f" ;;
+  retro)
+    if [ $# -eq 0 ]; then
+      for d in "$WORKITEM_TASKS_ROOT"/*/ "$WORKITEM_BUGS_ROOT"/*/; do
+        d="${d%/}"
+        [ -d "$d" ] && [ ! -L "$d" ] || continue
+        day="$(workitem_manifest_get "$d" done)"
+        if [ -n "$day" ] && [ -z "$(workitem_manifest_get "$d" retro)" ]; then
+          printf '%s\t%s\t%s\n' "$day" "$(basename "$d")" "$(workitem_label "$d")"
+        fi
+      done | sort
+      exit 0
+    fi
+    dir="$(workitem_find_item "$1")" || exit 1
+    id="$(item_id "$dir")"
+    cat <<EOT
+Retrospective for $id ($dir). Goal: next time an agent sees this symptom, it knows where to dig without the user.
+1. Read README.md and notes.md there, then run: playbook hints $(basename "$dir")
+   Look first for the moments where the user said where to look: that is what the agent was missing. Turn each into a first check.
+2. Run 'playbook list' and 'playbook find "<symptom, error lines>"'. Update the playbook with the same symptom; otherwise run
+   'playbook new <symptom>'. One playbook per symptom, not per bug.
+3. Fill in: signatures (literal log strings), first checks (cheapest first, with what each result means), dead ends, and
+   under "Causes seen" one line starting "- $id: ". End it with [confirmed] only if the cause was proven (reproduced, or the fix
+   was verified); otherwise [unconfirmed]. Set last_confirmed when it is confirmed.
+4. If a playbook was used on this item, add a line under Outcomes: helped or misled, and why.
+5. Finish with: playbook learned $(basename "$dir") <playbook.md>
+   If there is nothing reusable: playbook learned $(basename "$dir") --none "<why>"
+EOT
+    ;;
+  hints)
+    [ $# -ge 1 ] || usage 2
+    command -v jq >/dev/null 2>&1 || die "jq not found (brew install jq)"
+    dir="$(workitem_find_item "$1")" || exit 1
+    { sed -n 's/^- session .* transcript: //p' "$dir/manifest.md" 2>/dev/null || true; } | while IFS= read -r tp; do
+      [ -f "$tp" ] || { echo "playbook: transcript is gone: $tp" >&2; continue; }
+      printf '## %s\n' "$tp"
+      # Claude: type=user; Codex: response_item message; Pi: type=message. Injected context starts with "<" or "# AGENTS.md".
+      jq -Rr 'fromjson? | objects
+        | (if .type == "user" and (.isMeta != true) and (.isSidechain != true) then .message.content
+           elif .type == "response_item" and .payload.type == "message" and .payload.role == "user" then .payload.content
+           elif .type == "message" and .message.role == "user" then .message.content else empty end)
+        | if type == "array" then [.[] | objects | select(.type == "text" or .type == "input_text") | .text] | join(" ") else . end
+        | strings | gsub("\\s+"; " ") | ltrimstr(" ")
+        | select(length > 0 and (startswith("<") or startswith("# AGENTS.md") | not)) | "- " + .[0:500]' "$tp"
+    done ;;
+  learned)
+    [ $# -ge 2 ] || usage 2
+    dir="$(workitem_find_item "$1")" || exit 1
+    id="$(item_id "$dir")"
+    if [ "$2" = --none ]; then
+      [ $# -ge 3 ] || die "--none needs a reason"
+      shift 2; note="nothing reusable: $*"
+    else
+      f="$2"
+      [ -f "$f" ] || f="$WORKITEM_PLAYBOOKS/$(basename "$2" .md).md"
+      [ -f "$f" ] || die "no such playbook: $2"
+      grep -qF -- "- $id: " "$f" || die "$f has no '- $id: ...' line under Causes seen"
+      note="$f"
+    fi
+    [ -f "$dir/manifest.md" ] || printf '# Manifest: %s\n' "$(basename "$dir")" >"$dir/manifest.md"
+    _wi_set_line "$dir/manifest.md" retro "$(date +%Y-%m-%d)"
+    workitem_manifest_append "$dir" "- note $(_wi_now): retro: $note"
+    printf '%s\n' "$dir" ;;
+  *) usage 2 ;;
+esac

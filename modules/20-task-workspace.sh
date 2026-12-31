@@ -53,12 +53,13 @@ else
 fi
 
 # ---------------------------------------------------------------- 3. jt / tasks
-for f in "$ROOT/bin/jt" "$ROOT/bin/tasks" "$ROOT/bin/wi-record-session" "$ROOT"/hooks/*.sh; do
+for f in "$ROOT/bin/jt" "$ROOT/bin/tasks" "$ROOT/bin/playbook" "$ROOT/bin/wi-record-session" "$ROOT"/hooks/*.sh; do
   [ -f "$f" ] && [ ! -x "$f" ] && run chmod +x "$f"
 done
 run mkdir -p "$HOME/.local/bin"
 link_file "$ROOT/bin/jt" "$HOME/.local/bin/jt"
 link_file "$ROOT/bin/tasks" "$HOME/.local/bin/tasks"
+link_file "$ROOT/bin/playbook" "$HOME/.local/bin/playbook"
 link_file "$ROOT/bin/wi-record-session" "$HOME/.local/bin/wi-record-session"
 case ":$PATH:" in
   *":$HOME/.local/bin:"*) ;;
@@ -67,6 +68,7 @@ esac
 
 # ---------------------------------------------------------------- 4. work-item roots
 run mkdir -p "$HOME/Documents/tasks"
+run mkdir -p "$HOME/Documents/playbooks"
 [ -d "$HOME/Documents/bugs" ] || run mkdir -p "$HOME/Documents/bugs"
 
 # ---------------------------------------------------------------- 5. agent protocol block
@@ -124,10 +126,12 @@ CMUX_CFG="$HOME/.config/cmux/cmux.json"
 # T12: unconfirmed env var name; verify on Mac (CMUX_WORKSPACE_ID is assumed; read in WS_INIT below, same as lib/workitem.sh _wi_state_file)
 # WS_INIT runs at the start of every pane (each pane is its own shell): under a mkdir lock (same scheme as lib
 # workitem_lock: spin <= 5s, then steal) it reads the workspace state file or, if empty, runs `jt new <name>` (which
-# creates and binds the folder) and records the path; then exports WORKITEM_DIR. No single quotes inside.
-WS_INIT='f="${XDG_STATE_HOME:-$HOME/.local/state}/workenv/workspaces/$(printf %s "$CMUX_WORKSPACE_ID" | tr -c "A-Za-z0-9._-" _)"; if [ -z "$WORKITEM_DIR" ]; then mkdir -p "$(dirname "$f")"; l="$f.lock"; i=0; while ! mkdir "$l" 2>/dev/null; do i=$((i+1)); if [ "$i" -gt 50 ]; then rmdir "$l" 2>/dev/null; mkdir "$l" 2>/dev/null; break; fi; sleep 0.1; done; if [ ! -s "$f" ]; then d="$(jt new "${CMUX_WORKSPACE_NAME:-task}" | tail -n1)"; [ -n "$d" ] && [ ! -s "$f" ] && printf "%s\n" "$d" >"$f"; fi; rmdir "$l" 2>/dev/null; WORKITEM_DIR="$(head -n1 "$f" 2>/dev/null)"; fi; export WORKITEM_DIR'
+# creates and binds the folder) and records the path; a preset WORKITEM_DIR (`tasks open`) is bound instead; then exports WORKITEM_DIR. No single quotes inside.
+WS_INIT='f="${XDG_STATE_HOME:-$HOME/.local/state}/workenv/workspaces/$(printf %s "$CMUX_WORKSPACE_ID" | tr -c "A-Za-z0-9._-" _)"; if [ -z "$WORKITEM_DIR" ]; then mkdir -p "$(dirname "$f")"; l="$f.lock"; i=0; while ! mkdir "$l" 2>/dev/null; do i=$((i+1)); if [ "$i" -gt 50 ]; then rmdir "$l" 2>/dev/null; mkdir "$l" 2>/dev/null; break; fi; sleep 0.1; done; if [ ! -s "$f" ]; then d="$(jt new "${CMUX_WORKSPACE_NAME:-task}" | tail -n1)"; [ -n "$d" ] && [ ! -s "$f" ] && printf "%s\n" "$d" >"$f"; fi; rmdir "$l" 2>/dev/null; WORKITEM_DIR="$(head -n1 "$f" 2>/dev/null)"; elif [ -n "$CMUX_WORKSPACE_ID" ] && [ ! -s "$f" ]; then mkdir -p "$(dirname "$f")"; printf "%s\n" "$WORKITEM_DIR" >"$f"; fi; export WORKITEM_DIR'
 # Shell and agent panes: prelude only exports; the agent launch is left to the user.
 SH_CMD="$WS_INIT"'; exec "$SHELL" -l'
+# "Reopen task" is a one-pane workspace with the picker; it closes itself once the chosen task is open.
+REOPEN_CMD='tasks open && cmux close-workspace --workspace "$CMUX_WORKSPACE_ID" --force; exec "$SHELL" -l'
 NOTES_CMD="$WS_INIT"'; echo "waiting for workspace folder"; while [ ! -s "$f" ]; do sleep 2; done; exec micro "$(head -n1 "$f")/notes.md"'
 
 if [ "$WORKENV_SKIP_CMUX_LAYOUT" = "1" ]; then
@@ -136,7 +140,11 @@ elif [ "${WORKENV_TW_SOURCE_ONLY:-0}" != "1" ]; then
   # shellcheck disable=SC2016
   TW_FILTER='
     .actions["task-workspace"] = {type: "workspaceCommand", title: "Task workspace", commandName: "Task workspace", newWorkspaceMenu: true} |
-    .commands = (((.commands // []) | map(select(.name != "Task workspace"))) + [{
+    .actions["reopen-task"] = {type: "workspaceCommand", title: "Reopen task", commandName: "Reopen task", newWorkspaceMenu: true} |
+    .commands = (((.commands // []) | map(select(.name != "Task workspace" and .name != "Reopen task"))) + [{
+      name: "Reopen task",
+      workspace: { name: "Reopen task", cwd: $cwd, layout: { pane: { surfaces: [ { type: "terminal", name: "pick", focus: true, command: $reopen } ] } } }
+    }, {
       name: "Task workspace",
       workspace: {
         name: "Task workspace",
@@ -154,7 +162,7 @@ elif [ "${WORKENV_TW_SOURCE_ONLY:-0}" != "1" ]; then
         }
       }
     }])'
-  if json_merge_file "$CMUX_CFG" "$TW_FILTER" --arg cwd "$REPO_DIR" --arg notes "$NOTES_CMD" --arg shellcmd "$SH_CMD"; then
+  if json_merge_file "$CMUX_CFG" "$TW_FILTER" --arg cwd "$REPO_DIR" --arg notes "$NOTES_CMD" --arg shellcmd "$SH_CMD" --arg reopen "$REOPEN_CMD"; then
     warn "cmux.json 'Task workspace' schema is from docs only; verify it on the Mac (RUNBOOK section 2 manual checks)"
     if have cmux && ! is_dry; then
       cmux reload-config >/dev/null 2>&1 || warn "cmux reload-config failed (press Cmd+Shift+, in cmux)"

@@ -62,6 +62,18 @@ hint() {
   printf "Candidate ticket ids: %s. Use conversation context and the request to identify the subject; if clear, run 'jt <ID>' to attach/rename. Ask only if ambiguous; keep context-only ids unlinked.\n" "$ids"
 }
 
+# playbooks PROMPT [MARKER]: point at playbooks whose symptom matches the prompt, each one once per session.
+playbooks() {
+  local score file symptom shown="${2:+$2.playbooks}"
+  "$ROOT/bin/playbook" find "$1" | while IFS="$(printf '\t')" read -r score file symptom; do
+    if [ -n "$shown" ]; then
+      grep -qxF -- "$file" "$shown" && continue
+      printf '%s\n' "$file" >>"$shown"
+    fi
+    printf 'Playbook from past bugs with a similar symptom (%s): %s - read it, run its first checks, confirm each hypothesis on this bug.\n' "$symptom" "$file"
+  done
+}
+
 main() {
   local agent=claude input sid cwd prompt dir marker sf locked=0
   while [ $# -gt 0 ]; do
@@ -83,18 +95,26 @@ main() {
   if [ "$locked" = 1 ]; then workitem_unlock "$sf"; fi
   [ -n "$dir" ] && [ -d "$dir" ] || return 0
 
+  # A Task workspace starts with a placeholder title; the first real prompt names it. Then retry a card rename that failed.
+  if [ -n "${CMUX_WORKSPACE_ID:-}" ] && [[ "$prompt" =~ ^[[:space:]]*[^/[:space:]] ]] &&
+     [ -z "$(workitem_manifest_get "$dir" ticket)" ] && workitem_title_is_default "$(workitem_title "$dir")"; then
+    workitem_set_title "$dir" "$(workitem_summary_title "$prompt")"
+  fi
+  "$ROOT/bin/jt" sync >/dev/null
+
   if [ -n "$sid" ]; then
-    workitem_record_session "$dir" "$agent" "$sid" "$(printf '%s' "$input" | jq -r '.transcript_path // empty')"
+    workitem_record_session "$dir" "$agent" "$sid" "$(printf '%s' "$input" | jq -r '.transcript_path // empty')" "$cwd"
   fi
 
   if [ -n "$sid" ]; then
     marker="$XDG_STATE_HOME/workenv/sessions/$agent-$(printf '%s' "$sid" | tr -c 'A-Za-z0-9._-' '_')"
-    if [ -e "$marker" ]; then hint "$prompt"; return 0; fi
+    if [ -e "$marker" ]; then hint "$prompt"; playbooks "$prompt" "$marker"; return 0; fi
     mkdir -p "$(dirname "$marker")" && : >"$marker"
   fi
   printf "Work item folder: %s - read README.md and progress.md there; resolve other ids with 'jt resolve <ID>'.\n" "$dir"
   printf "To rename the task/card/header, run 'jt rename \"<short title>\"' (or 'jt <JIRA-ID>' to attach a ticket) instead of editing files by hand.\n"
   hint "$prompt"
+  playbooks "$prompt" "${marker:-}"
 }
 
 main "$@" || true

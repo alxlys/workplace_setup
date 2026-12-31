@@ -10,7 +10,7 @@
 _REGISTER_JQ='
 def stale($ev; $cmd):
   (type == "object") and (.command | type == "string") and (.command != $cmd)
-  and ((.command | test("(prompt-submit|session-start)\\.sh --agent " + $agent + "$"))
+  and ((.command | test("(prompt-submit|session-start|card-sync)\\.sh --agent " + $agent + "$"))
        or ($ev == "UserPromptSubmit" and (.command | test("grep")) and (.command | test("\\bjt\\b"))));
 def ours($ev; $cmd):
   (.hooks[$ev] // [])
@@ -22,9 +22,11 @@ def ours($ev; $cmd):
 ([39] | implode) as $q
 | ($q + $dir + "/prompt-submit.sh" + $q + " --agent " + $agent) as $ps
 | ($q + $dir + "/session-start.sh" + $q + " --agent " + $agent) as $ss
+| ($q + $dir + "/card-sync.sh" + $q + " --agent " + $agent) as $cs
 | .hooks = ((.hooks // {}) | if type == "object" then . else {} end)
 | .hooks.UserPromptSubmit = ours("UserPromptSubmit"; $ps)
 | .hooks.SessionStart = ours("SessionStart"; $ss)
+| .hooks.Stop = ours("Stop"; $cs)
 '
 
 # _register_hooks_json FILE HOOKS_DIR AGENT LABEL

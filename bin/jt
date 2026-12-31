@@ -8,6 +8,7 @@
 #   jt unlink <ID> [--reason WHY]   drop ID's link; jt untag = drop the current folder's ticket only
 #   jt history <ID>               link/remap/unlink log, newest first;  jt reindex [--dry-run]  adopt old folders
 #   jt rename <title...>          set this workitem's title and card label ("<ID> <title>" when linked); folder never moves
+#   jt sync                       put the item's current title on the card if it is not there yet (hooks run this)
 #   jt done [summary...] | jt reopen [reason...]   mark this workspace's item finished / take it back (any item: tasks done <ID>)
 # stdout = the value (folder path); stderr = one-line announcements. DB trouble only warns.
 set -euo pipefail
@@ -23,7 +24,7 @@ BIN_DIR="$(cd -P "$(dirname "$_src")" && pwd)"
 . "$BIN_DIR/../lib/workitem.sh"
 
 usage() {
-  sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//' >&2
+  sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' >&2
   exit "${1:-2}"
 }
 die() { echo "jt: $*" >&2; exit 1; }
@@ -44,43 +45,67 @@ jt_run() {
   return "$rc"
 }
 
-# jt_cmux OP ARG...: the only place cmux is called. OP: rename TITLE | color HEX | status ID HEX ICON | unstatus.
-# Quiet no-op outside cmux; tries candidate subcommands; warns once on failure, never fails jt.
-jt_cmux() {
-  command -v cmux >/dev/null 2>&1 || return 0
+# jt_card DIR: make the sidebar card show DIR's label (workitem_label). The label that really reached cmux is
+# remembered per workspace, so 'jt sync' can retry a rename that failed (e.g. an agent sandbox blocks the cmux socket).
+# Returns 1 and says so when the card was NOT renamed; outside cmux it does nothing.
+jt_card() {
+  local label rec bin err msg
   [ -n "${CMUX_WORKSPACE_ID:-}" ] || return 0
-  local op="$1"; shift
+  label="$(workitem_label "$1")"
+  rec="$XDG_STATE_HOME/workenv/cards/$(basename "$(_wi_state_file)")"
+  err="$(mktemp "${TMPDIR:-/tmp}/jt.XXXXXX")"
+  if ! bin="$(workitem_cmux_bin)"; then
+    echo "cmux CLI not found" >"$err"
+  elif CMUX_QUIET=1 jt_run "$bin" rename-workspace "$label" >/dev/null 2>"$err" ||
+       CMUX_QUIET=1 jt_run "$bin" workspace-action --action rename --title "$label" >/dev/null 2>&1; then
+    mkdir -p "$(dirname "$rec")" && printf '%s\n' "$label" >"$rec" || true
+    rm -f "$err"
+    return 0
+  fi
+  msg="$(tr '\n' ' ' <"$err" | cut -c1-200)"
+  rm -f "$err" "$rec"
+  echo "jt: the title is saved, but the cmux card was NOT renamed to '$label' (${msg:-no answer from cmux}). The hooks retry it; to do it now run 'jt sync' in the workspace's shell pane." >&2
+  return 1
+}
+
+# jt_cmux OP ARG...: other sidebar calls. OP: color HEX | status ID HEX ICON | unstatus.
+# Quiet no-op outside cmux; warns once on failure, never fails jt.
+jt_cmux() {
+  local op="$1" bin; shift
+  [ -n "${CMUX_WORKSPACE_ID:-}" ] || return 0
+  bin="$(workitem_cmux_bin)" || return 0
   case "$op" in
-    rename)
-      jt_run cmux rename-workspace "$1" >/dev/null 2>&1 ||
-      jt_run cmux workspace-action --action rename --title "$1" >/dev/null 2>&1 ||
-      jt_run cmux workspace-action rename "$1" >/dev/null 2>&1 ;;
     color)
-      jt_run cmux workspace-action --action set-color --color "$1" >/dev/null 2>&1 ||
-      jt_run cmux workspace-action set-color "$1" >/dev/null 2>&1 ;;
+      jt_run "$bin" workspace-action --action set-color --color "$1" >/dev/null 2>&1 ;;
     status)
-      jt_run cmux set-status jira "$1" --color "$2" --icon "$3" >/dev/null 2>&1 ;;
+      jt_run "$bin" set-status jira "$1" --color "$2" --icon "$3" >/dev/null 2>&1 ;;
     unstatus)
-      jt_run cmux clear-status jira >/dev/null 2>&1 ;;
+      jt_run "$bin" clear-status jira >/dev/null 2>&1 ;;
     *) return 0 ;;
   esac && return 0
   if [ "$JT_WARNED" = 0 ]; then
     JT_WARNED=1
-    echo "jt: warning: cmux '$op' failed (subcommand names unconfirmed); continuing" >&2
+    echo "jt: warning: cmux '$op' failed; continuing" >&2
   fi
   return 0
 }
 
-# jt_keep WORDS: workspace already bound to $cur: keep that folder, rename the card only, print it, exit.
+# jt_keep WORDS: workspace already bound to $cur: keep that folder, retitle it and the card, print it, exit.
 jt_keep() {
-  local t
-  t="$(workitem_manifest_get "$cur" ticket)"
-  [ -z "$t" ] || set -- "$t $1"
   echo "jt: workspace keeps $cur" >&2
-  jt_cmux rename "$1"
+  workitem_set_title "$cur" "$1" || true
+  jt_card "$cur" || true
   printf '%s\n' "$cur"
   exit 0
 }
+
+# An agent shell may have lost CMUX_WORKSPACE_ID while WORKITEM_DIR survived: take the newest workspace bound to that folder.
+if [ -z "${CMUX_WORKSPACE_ID:-}" ] && [ -n "${WORKITEM_DIR:-}" ]; then
+  _f="$(ls -t "$XDG_STATE_HOME/workenv/workspaces/"* 2>/dev/null | while IFS= read -r _w; do
+    if [ -f "$_w" ] && [ "$(head -n1 "$_w")" = "$WORKITEM_DIR" ]; then basename "$_w"; break; fi
+  done)" || true
+  if [ -n "$_f" ]; then export CMUX_WORKSPACE_ID="$_f"; fi
+fi
 
 [ $# -ge 1 ] || usage 2
 case "$1" in -h|--help) usage 0 ;; esac
@@ -213,7 +238,7 @@ case "$cmd" in
     rc=0; workitem_unlink "$t" "untag" "$cur" || rc=$?
     # passing $cur keeps a link that was remapped to another folder; unlink only clears the manifest when the db had a row; make sure the manifest is clean either way
     workitem_untag "$cur" || true
-    jt_cmux rename "$(workitem_title "$cur")"
+    jt_card "$cur" || true
     jt_cmux unstatus
     printf '%s\n' "$cur"
     exit 0 ;;
@@ -222,6 +247,7 @@ case "$cmd" in
     shift
     cur="$(workitem_current 2>/dev/null)" && [ -d "$cur" ] || die "no work item bound to this workspace"
     if [ "$cmd" = done ]; then workitem_done "$cur" "$*"; else workitem_reopen "$cur" "$*" || die "not marked done: $cur"; fi
+    [ "$cmd" != done ] || echo "jt: next, record the lesson: run 'playbook retro $(basename "$cur")' and follow it in this session" >&2
     printf '%s\n' "$cur"
     exit 0 ;;
 
@@ -231,10 +257,18 @@ case "$cmd" in
     rtitle="$*"
     cur="$(workitem_current 2>/dev/null)" && [ -d "$cur" ] || die "no work item bound to this workspace"
     workitem_set_title "$cur" "$rtitle" || die "cannot write title in $cur/manifest.md"
-    t="$(workitem_manifest_get "$cur" ticket)"
-    if [ -n "$t" ]; then label="$t $rtitle"; else label="$rtitle"; fi
-    jt_cmux rename "$label"
-    printf '%s\n' "$label"
+    workitem_label "$cur"
+    jt_card "$cur" || exit 1
+    exit 0 ;;
+
+  sync)
+    # Silent when there is nothing to do: no item, a placeholder title, or the card already shows the label.
+    cur="$(workitem_current 2>/dev/null)" && [ -d "$cur" ] && [ -n "${CMUX_WORKSPACE_ID:-}" ] || exit 0
+    label="$(workitem_label "$cur")"
+    if workitem_title_is_default "$label"; then exit 0; fi
+    rec="$XDG_STATE_HOME/workenv/cards/$(basename "$(_wi_state_file)")"
+    if [ -f "$rec" ] && [ "$(cat "$rec")" = "$label" ]; then exit 0; fi
+    jt_card "$cur" || exit 1
     exit 0 ;;
 
   new)
@@ -246,7 +280,8 @@ case "$cmd" in
     if [ -n "$cur" ] && [ -d "$cur" ]; then jt_keep "$title"; fi
     dir="$(workitem_new "$@")" || die "cannot create folder for: $title"
     workitem_bind "$dir"
-    jt_cmux rename "$title"
+    workitem_set_title "$dir" "$title" || true
+    jt_card "$dir" || true
     printf '%s\n' "$dir"
     exit 0 ;;
 esac
@@ -263,7 +298,8 @@ if ! workitem_is_ticket "$id"; then
   if [ -n "$cur" ] && [ -d "$cur" ]; then jt_keep "$id${title:+ $title}"; fi
   dir="$(workitem_resolve "$id" ${title:+--title "$title"} ${repo:+--repo "$repo"})" || die "cannot resolve a folder for $id"
   workitem_bind "$dir"
-  jt_cmux rename "$id${title:+ $title}"
+  if [ -n "$title" ]; then workitem_set_title "$dir" "$id $title" || true; fi
+  jt_card "$dir" || true
   printf '%s\n' "$dir"
   exit 0
 fi
@@ -289,20 +325,16 @@ if [ -n "$title" ]; then tl="$title"; else tl="$(workitem_title "$dir")"; fi
 tl_lc="$(printf '%s' "$tl" | tr '[:upper:]' '[:lower:]')"
 if [ -z "$tl_lc" ] || [ "$tl_lc" = "$il" ] || [ "$tl_lc" = "${il//-/ }" ]; then
   if summary="$(workitem_jira_summary "$id")"; then
-    title="$summary"
-    workitem_set_title "$dir" "$title" || true
-  else
-    title=""
+    workitem_set_title "$dir" "$summary" || true
   fi
-else
-  title="$tl"
+elif [ -n "$title" ]; then
+  workitem_set_title "$dir" "$title" || true
 fi
 workitem_bind "$dir"
 
 kind="$(workitem_kind "$id")"
-if [ -n "$title" ]; then label="$id $title"; else label="$id"; fi
 if [ "$kind" = bug ]; then color='#e5484d'; icon=ladybug; else color='#30a46c'; icon=checklist; fi
-jt_cmux rename "$label"
+jt_card "$dir" || true
 jt_cmux color "$color"
 jt_cmux status "$id" "$color" "$icon"
 
